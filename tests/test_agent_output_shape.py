@@ -1,8 +1,8 @@
-"""Контракт форми виходу агентної ноди.
+"""Agent node output contract.
 
-Ребро `data.response` може віддавати доказ далі лише тоді, коли рушій
-гарантує цей ключ. Текстова нода, у відповіді якої трапився JSON-фрагмент,
-не має мовчки лишати наступну ноду без матеріалу.
+An edge using `data.response` can only forward evidence if the engine
+guarantees that key. A JSON fragment in a text node's response
+must never deprive the next node of its input.
 """
 
 from __future__ import annotations
@@ -57,8 +57,8 @@ def test_text_node_keeps_response_when_the_answer_mentions_json(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     answer = (
-        'Крок E19 виконано. Записав step_result.json: '
-        '{"element_id": "E19", "status": "awaiting_confirmation"}. Board готовий.'
+        'Step E19 complete. Wrote step_result.json: '
+        '{"element_id": "E19", "status": "awaiting_confirmation"}. Board ready.'
     )
     monkeypatch.setattr(codex_adapter, "FAKE_RESPONDER", lambda _call: answer)
 
@@ -70,7 +70,7 @@ def test_text_node_keeps_response_when_the_answer_mentions_json(
 def test_text_node_keeps_response_when_the_answer_holds_a_fenced_block(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    answer = 'Готово.\nПідсумок:\n```json\n{"ok": true}\n```\nФайли на диску.'
+    answer = 'Done.\nSummary:\n```json\n{"ok": true}\n```\nFiles on disk.'
     monkeypatch.setattr(codex_adapter, "FAKE_RESPONDER", lambda _call: answer)
 
     data = run_text_executor(tmp_path, answer)
@@ -81,14 +81,14 @@ def test_text_node_keeps_response_when_the_answer_holds_a_fenced_block(
 def test_a_templated_input_is_not_pasted_into_the_prompt_twice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(codex_adapter, "FAKE_RESPONDER", lambda _call: "ок")
+    monkeypatch.setattr(codex_adapter, "FAKE_RESPONDER", lambda _call: "ok")
     entry = FlowNode.create("entry")
-    entry.config["text"] = "ЗВІТ-МАРКЕР-Ω виконано"
+    entry.config["text"] = "REPORT-MARKER-Ω complete"
     reviewer = FlowNode.create("executor")
     reviewer.config.update(
         {
             "prompt_source": "template",
-            "prompt": "# Що перевірити\n{{work}}",
+            "prompt": "# What to check\n{{work}}",
             "output_format": "text",
         }
     )
@@ -104,24 +104,24 @@ def test_a_templated_input_is_not_pasted_into_the_prompt_twice(
     prompt = next(
         call["prompt"]
         for call in codex_adapter.FAKE_CALLS
-        if "Що перевірити" in call["prompt"]
+        if "What to check" in call["prompt"]
     )
-    assert prompt.count("ЗВІТ-МАРКЕР-Ω") == 1, (
-        "значення вже підставлене через {{work}} — «# Вхідні дані» дублює його"
+    assert prompt.count("REPORT-MARKER-Ω") == 1, (
+        "The template already inserted {{work}}. “# Input data” would duplicate it"
     )
 
 
 def test_an_input_without_a_placeholder_still_reaches_the_prompt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(codex_adapter, "FAKE_RESPONDER", lambda _call: "ок")
+    monkeypatch.setattr(codex_adapter, "FAKE_RESPONDER", lambda _call: "ok")
     entry = FlowNode.create("entry")
-    entry.config["text"] = "ДОДАТКОВИЙ-МАРКЕР-Ω"
+    entry.config["text"] = "EXTRA-MARKER-Ω"
     reviewer = FlowNode.create("executor")
     reviewer.config.update(
         {
             "prompt_source": "template",
-            "prompt": "# Завдання без підстановки",
+            "prompt": "# Task without substitution",
             "output_format": "text",
         }
     )
@@ -137,15 +137,15 @@ def test_an_input_without_a_placeholder_still_reaches_the_prompt(
     prompt = next(
         call["prompt"]
         for call in codex_adapter.FAKE_CALLS
-        if "Завдання без підстановки" in call["prompt"]
+        if "Task without substitution" in call["prompt"]
     )
-    assert "ДОДАТКОВИЙ-МАРКЕР-Ω" in prompt
+    assert "EXTRA-MARKER-Ω" in prompt
 
 
 def test_the_next_node_receives_the_report_through_data_response(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    answer = 'Готово: {"element_id": "E19"}'
+    answer = 'Done: {"element_id": "E19"}'
     monkeypatch.setattr(codex_adapter, "FAKE_RESPONDER", lambda _call: answer)
 
     data = run_text_executor(tmp_path, answer)

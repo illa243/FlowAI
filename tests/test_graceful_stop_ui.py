@@ -1,4 +1,4 @@
-"""Що бачить і що отримує користувач, коли тисне STOP."""
+"""What the user sees and gets when clicking Stop."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ def _window_with_running_flow(tmp_path: Path) -> tuple[MainWindow, Any, FakeWork
     session = window.current_workspace
     assert session is not None
     session.project_path = tmp_path / "flow.flowai.json"
-    # Розкладка як у справжньому проєкті: find_pending_run шукає саме в runs/.
+    # Use a realistic project layout. find_pending_run looks in runs/.
     session.run_directory = tmp_path / "runs" / "20260825-120000-000000"
     session.run_directory.mkdir(parents=True, exist_ok=True)
     session.checkpoint = RunCheckpoint(started=True)
@@ -73,8 +73,8 @@ def test_stop_interrupts_the_turn_and_keeps_a_resumable_checkpoint(
 
     window.stop_workflow()
 
-    assert worker.soft == 1, "STOP має просити переривання зі збереженням"
-    assert worker.hard == 0, "перший STOP не є аварійним завершенням процесу"
+    assert worker.soft == 1, "Stop must request an interrupt and save progress"
+    assert worker.hard == 0, "the first Stop must not terminate the process abruptly"
     assert session.stop_pending is True
     assert shown and "checkpoint" in shown[0].casefold()
     _close(window, session)
@@ -83,7 +83,7 @@ def test_stop_interrupts_the_turn_and_keeps_a_resumable_checkpoint(
 def test_stop_lifts_the_pause_so_the_flow_can_actually_reach_its_end(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """STOP на паузі знімає бар'єр, тож стан «paused» більше не відповідає рушію."""
+    """Stop releases the pause barrier, so “paused” no longer reflects the engine."""
 
     window, session, worker = _window_with_running_flow(tmp_path)
     session.run_state = "paused"
@@ -92,20 +92,20 @@ def test_stop_lifts_the_pause_so_the_flow_can_actually_reach_its_end(
     window.stop_workflow()
 
     assert worker.soft == 1
-    assert session.run_state != "paused", "кнопка не має лишатись у стані «Resume»"
+    assert session.run_state != "paused", "the button must not stay in state “Resume”"
     assert session.stop_pending is True
     _close(window, session)
 
 
 def test_a_pending_question_outranks_the_stop_label(tmp_path: Path) -> None:
-    """Питання до користувача важливіше за напис про майбутню зупинку."""
+    """A pending question takes precedence over a message about a future stop."""
 
     window, session, _ = _window_with_running_flow(tmp_path)
     session.stop_pending = True
     session.run_state = "paused"
-    session.pending_intervention = {"node_id": "n1", "question": "Що робимо?"}
+    session.pending_intervention = {"node_id": "n1", "question": "What to do?"}
 
-    assert "відповідь" in session.status_text.casefold()
+    assert session.status_text == "Paused — waiting for your reply"
     session.pending_intervention = None
     _close(window, session)
 
@@ -113,7 +113,7 @@ def test_a_pending_question_outranks_the_stop_label(tmp_path: Path) -> None:
 def test_a_second_stop_offers_the_hard_cancel(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Нода-довгожитель інакше була б незупинною."""
+    """A long-running node would otherwise be impossible to interrupt."""
 
     window, session, worker = _window_with_running_flow(tmp_path)
     monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
@@ -131,10 +131,10 @@ def test_a_second_stop_offers_the_hard_cancel(
 
 
 def test_a_stopped_run_keeps_its_checkpoint_on_disk(tmp_path: Path) -> None:
-    """Саме цим зупинка відрізняється від скасування."""
+    """This distinguishes stopping from canceling."""
 
     window, session, _ = _window_with_running_flow(tmp_path)
-    session.run_events = [{"type": "run_stopped", "message": "Flow зупинено"}]
+    session.run_events = [{"type": "run_stopped", "message": "Flow stopped"}]
     session.stop_pending = True
 
     window._run_completed(session.id, session.checkpoint)
@@ -146,7 +146,7 @@ def test_a_stopped_run_keeps_its_checkpoint_on_disk(tmp_path: Path) -> None:
 
 def test_a_cancelled_run_still_clears_its_checkpoint(tmp_path: Path) -> None:
     window, session, _ = _window_with_running_flow(tmp_path)
-    session.run_events = [{"type": "run_cancelled", "message": "Flow зупинено"}]
+    session.run_events = [{"type": "run_cancelled", "message": "Flow stopped"}]
 
     window._run_completed(session.id, session.checkpoint)
 
@@ -156,10 +156,10 @@ def test_a_cancelled_run_still_clears_its_checkpoint(tmp_path: Path) -> None:
 
 
 def test_restarting_the_app_finds_the_stopped_run(tmp_path: Path) -> None:
-    """Друга половина обіцянки: продовжити після перезаходу в програму."""
+    """The other half of the contract is resuming after reopening the app."""
 
     window, session, _ = _window_with_running_flow(tmp_path)
-    session.run_events = [{"type": "run_stopped", "message": "Flow зупинено"}]
+    session.run_events = [{"type": "run_stopped", "message": "Flow stopped"}]
     window._run_completed(session.id, session.checkpoint)
 
     fresh = window.workspace_sessions[0]
@@ -169,7 +169,7 @@ def test_restarting_the_app_finds_the_stopped_run(tmp_path: Path) -> None:
     window._restore_pending_run(fresh)
 
     assert fresh.checkpoint is not None
-    assert fresh.run_state == "stopped", "це не пауза — питання до користувача немає"
+    assert fresh.run_state == "stopped", "a stopped run has no pending question"
     assert fresh.pending_intervention is None
     _close(window, session)
 
@@ -187,14 +187,14 @@ def test_run_asks_before_discarding_a_stopped_flow(
 
     window.run_workflow()
 
-    assert session.run_thread is None, "скасування не має нічого запускати"
-    assert session.checkpoint is not None, "і не має стирати збережений прогрес"
+    assert session.run_thread is None, "canceling must not start any run"
+    assert session.checkpoint is not None, "or erase saved progress"
     assert session.run_directory == directory
     _close(window, session)
 
 
 def test_a_stopped_flow_does_not_block_closing_the_app(tmp_path: Path) -> None:
-    """Сенс усього: вийти з програми й повернутися пізніше."""
+    """The user can leave the app and return later."""
 
     window, session, _ = _window_with_running_flow(tmp_path)
     session.run_worker = None

@@ -37,8 +37,8 @@ def make_skill(root: Path, name: str, description: str, *, body: str = "") -> Pa
 
 
 def test_read_frontmatter_extracts_name_and_description() -> None:
-    text = "---\nname: birds-map\ndescription: Розкладає карту\n---\n\n# Birds\n"
-    assert read_frontmatter(text) == ("birds-map", "Розкладає карту")
+    text = "---\nname: birds-map\ndescription: Arranges the map\n---\n\n# Birds\n"
+    assert read_frontmatter(text) == ("birds-map", "Arranges the map")
 
 
 def test_read_frontmatter_survives_quoted_values() -> None:
@@ -47,20 +47,20 @@ def test_read_frontmatter_survives_quoted_values() -> None:
 
 
 def test_read_frontmatter_returns_empty_without_frontmatter() -> None:
-    assert read_frontmatter("# Просто заголовок\n") == ("", "")
+    assert read_frontmatter("# Just a heading\n") == ("", "")
 
 
 def test_scan_skills_finds_every_skill_folder(tmp_path: Path) -> None:
-    make_skill(tmp_path, "image-cutout", "Прибирає фон")
-    make_skill(tmp_path, "birds-map", "Розкладає карту")
+    make_skill(tmp_path, "image-cutout", "Removes backgrounds")
+    make_skill(tmp_path, "birds-map", "Arranges the map")
     entries = scan_skills(tmp_path)
     assert [entry.name for entry in entries] == ["birds-map", "image-cutout"]
-    assert entries[0].description == "Розкладає карту"
+    assert entries[0].description == "Arranges the map"
     assert entries[0].scope == "user"
 
 
 def test_scan_skills_marks_system_folder(tmp_path: Path) -> None:
-    make_skill(tmp_path / ".system", "imagegen", "Генерує картинки")
+    make_skill(tmp_path / ".system", "imagegen", "Generates images")
     entries = scan_skills(tmp_path)
     assert [(entry.name, entry.scope) for entry in entries] == [
         ("imagegen", "system")
@@ -76,9 +76,9 @@ def test_scan_skills_reports_broken_skill(tmp_path: Path) -> None:
 
 
 def test_reference_files_are_listed(tmp_path: Path) -> None:
-    directory = make_skill(tmp_path, "birds-map", "Розкладає карту")
+    directory = make_skill(tmp_path, "birds-map", "Arranges the map")
     (directory / "references").mkdir()
-    (directory / "references" / "grammar.md").write_text("текст", encoding="utf-8")
+    (directory / "references" / "grammar.md").write_text("text", encoding="utf-8")
     (directory / "scripts").mkdir()
     (directory / "scripts" / "run.py").write_text("print(1)", encoding="utf-8")
     entry = scan_skills(tmp_path)[0]
@@ -87,15 +87,15 @@ def test_reference_files_are_listed(tmp_path: Path) -> None:
 
 
 def test_catalogue_text_is_compact_and_named(tmp_path: Path) -> None:
-    make_skill(tmp_path, "image-cutout", "Прибирає фон із фото")
+    make_skill(tmp_path, "image-cutout", "Removes photo backgrounds")
     text = catalogue_text(scan_skills(tmp_path))
     assert "image-cutout" in text
-    assert "Прибирає фон із фото" in text
+    assert "Removes photo backgrounds" in text
     assert text.startswith("- ")
 
 
 def test_default_category_is_named() -> None:
-    assert DEFAULT_CATEGORY == "Без категорії"
+    assert DEFAULT_CATEGORY == "Uncategorized"
 
 
 def test_skill_entry_defaults() -> None:
@@ -114,7 +114,7 @@ class FakeClient:
     def request(self, method: str, params: object = None) -> object:
         self.calls.append((method, params))
         if self.fail:
-            raise RuntimeError("метод недоступний")
+            raise RuntimeError("method unavailable")
         return self.payload
 
 
@@ -130,7 +130,7 @@ def test_adapter_lists_skills_through_the_sdk() -> None:
                     "skills": [
                         {
                             "name": "image-cutout",
-                            "description": "Прибирає фон",
+                            "description": "Removes backgrounds",
                             "path": "C:/skills/image-cutout",
                             "scope": "user",
                             "enabled": True,
@@ -143,7 +143,7 @@ def test_adapter_lists_skills_through_the_sdk() -> None:
     assert adapter.list_skills() == [
         {
             "name": "image-cutout",
-            "description": "Прибирає фон",
+            "description": "Removes backgrounds",
             "path": "C:/skills/image-cutout",
             "scope": "user",
             "enabled": True,
@@ -178,12 +178,12 @@ class StubCodex:
 
 
 def test_list_skills_prefers_the_sdk(tmp_path: Path) -> None:
-    make_skill(tmp_path, "on-disk-only", "Не має значення")
+    make_skill(tmp_path, "on-disk-only", "Irrelevant")
     codex = StubCodex(
         [
             {
                 "name": "image-cutout",
-                "description": "Прибирає фон",
+                "description": "Removes backgrounds",
                 "path": str(tmp_path / "image-cutout"),
                 "scope": "user",
                 "enabled": False,
@@ -196,7 +196,7 @@ def test_list_skills_prefers_the_sdk(tmp_path: Path) -> None:
 
 
 def test_list_skills_falls_back_to_disk(tmp_path: Path) -> None:
-    make_skill(tmp_path, "birds-map", "Розкладає карту")
+    make_skill(tmp_path, "birds-map", "Arranges the map")
     entries = list_skills(None, root=tmp_path)
     assert [entry.name for entry in entries] == ["birds-map"]
 
@@ -212,14 +212,14 @@ def test_categories_round_trip(tmp_path: Path) -> None:
 
 def test_load_categories_survives_broken_file(tmp_path: Path) -> None:
     target = tmp_path / "categories.json"
-    target.write_text("не json", encoding="utf-8")
+    target.write_text("not json", encoding="utf-8")
     assert load_categories(path=target) == {}
 
 
 def test_categorized_groups_and_sorts(tmp_path: Path) -> None:
-    make_skill(tmp_path, "image-cutout", "Фон")
-    make_skill(tmp_path, "steam-image", "Стім")
-    make_skill(tmp_path, "develop-web-game", "Гра")
+    make_skill(tmp_path, "image-cutout", "Background")
+    make_skill(tmp_path, "steam-image", "Steam")
+    make_skill(tmp_path, "develop-web-game", "Game")
     entries = scan_skills(tmp_path)
     groups = categorized(entries, {"image-cutout": "Images", "steam-image": "Images"})
     assert list(groups) == ["Images", DEFAULT_CATEGORY]
@@ -233,31 +233,31 @@ def test_categorized_groups_and_sorts(tmp_path: Path) -> None:
 
 
 def test_backup_copies_the_whole_skill(tmp_path: Path) -> None:
-    directory = make_skill(tmp_path / "skills", "birds-map", "Карта")
+    directory = make_skill(tmp_path / "skills", "birds-map", "Map")
     (directory / "references").mkdir()
-    (directory / "references" / "grammar.md").write_text("було", encoding="utf-8")
+    (directory / "references" / "grammar.md").write_text("before", encoding="utf-8")
     entry = scan_skills(tmp_path / "skills")[0]
     backup = backup_skill(entry, root=tmp_path / "backups")
     assert (backup / "SKILL.md").is_file()
     assert (backup / "references" / "grammar.md").read_text(
         encoding="utf-8"
-    ) == "було"
+    ) == "before"
     assert list_backups("birds-map", root=tmp_path / "backups") == [backup]
 
 
 def test_restore_puts_the_old_text_back(tmp_path: Path) -> None:
-    directory = make_skill(tmp_path / "skills", "birds-map", "Карта")
+    directory = make_skill(tmp_path / "skills", "birds-map", "Map")
     entry = scan_skills(tmp_path / "skills")[0]
     backup = backup_skill(entry, root=tmp_path / "backups")
-    (directory / "SKILL.md").write_text("зіпсовано", encoding="utf-8")
+    (directory / "SKILL.md").write_text("corrupted", encoding="utf-8")
     restore_skill(backup, entry)
     restored = (directory / "SKILL.md").read_text(encoding="utf-8")
-    assert "зіпсовано" not in restored
+    assert "corrupted" not in restored
     assert "birds-map" in restored
 
 
 def test_delete_refuses_system_skills(tmp_path: Path) -> None:
-    make_skill(tmp_path / ".system", "imagegen", "Картинки")
+    make_skill(tmp_path / ".system", "imagegen", "Images")
     entry = scan_skills(tmp_path)[0]
     with pytest.raises(PermissionError):
         delete_skill(entry)
@@ -265,7 +265,7 @@ def test_delete_refuses_system_skills(tmp_path: Path) -> None:
 
 
 def test_import_copies_a_folder(tmp_path: Path) -> None:
-    source = make_skill(tmp_path / "source", "new-skill", "Новий")
+    source = make_skill(tmp_path / "source", "new-skill", "New")
     target_root = tmp_path / "skills"
     target_root.mkdir()
     entry = import_skill(source, root=target_root)
@@ -274,7 +274,7 @@ def test_import_copies_a_folder(tmp_path: Path) -> None:
 
 
 def test_import_unpacks_a_zip(tmp_path: Path) -> None:
-    source = make_skill(tmp_path / "source", "zipped-skill", "Із архіву")
+    source = make_skill(tmp_path / "source", "zipped-skill", "From archive")
     archive = tmp_path / "zipped-skill.zip"
     with zipfile.ZipFile(archive, "w") as bundle:
         bundle.write(source / "SKILL.md", "zipped-skill/SKILL.md")
@@ -295,16 +295,16 @@ def test_import_refuses_a_folder_without_skill_md(tmp_path: Path) -> None:
 
 
 def test_import_refuses_to_overwrite(tmp_path: Path) -> None:
-    source = make_skill(tmp_path / "source", "birds-map", "Нова версія")
+    source = make_skill(tmp_path / "source", "birds-map", "New version")
     target_root = tmp_path / "skills"
-    make_skill(target_root, "birds-map", "Стара версія")
+    make_skill(target_root, "birds-map", "Old version")
     with pytest.raises(FileExistsError):
         import_skill(source, root=target_root)
 
 
 def test_skills_used_reads_command_steps(tmp_path: Path) -> None:
-    make_skill(tmp_path, "birds-map", "Карта")
-    make_skill(tmp_path, "image-cutout", "Фон")
+    make_skill(tmp_path, "birds-map", "Map")
+    make_skill(tmp_path, "image-cutout", "Background")
     steps = [
         {
             "kind": "commandExecution",
@@ -326,13 +326,13 @@ def test_skills_used_reads_command_steps(tmp_path: Path) -> None:
                 )
             },
         },
-        {"kind": "agentMessage", "summary": "Пишу код", "detail": {}},
+        {"kind": "agentMessage", "summary": "Writing code", "detail": {}},
     ]
     assert skills_used(steps, root=tmp_path) == ["birds-map"]
 
 
 def test_skills_used_is_case_insensitive_and_slash_agnostic(tmp_path: Path) -> None:
-    make_skill(tmp_path, "image-cutout", "Фон")
+    make_skill(tmp_path, "image-cutout", "Background")
     steps = [
         {
             "kind": "fileRead",

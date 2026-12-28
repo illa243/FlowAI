@@ -24,10 +24,10 @@ def application() -> QApplication:
 
 
 def _workflow() -> Workflow:
-    workflow = Workflow(name="Тест")
+    workflow = Workflow(name="Test")
     manager = FlowNode.create("tasks_manager")
     manager.config["tasks"] = [
-        {"id": "t1", "prompt": "Стара задача", "attachments": []}
+        {"id": "t1", "prompt": "Old task", "attachments": []}
     ]
     workflow.nodes = [manager]
     return workflow
@@ -38,15 +38,15 @@ def test_question_options_are_vertical_buttons(tmp_path: Path) -> None:
     dialog = GrillDialog(_workflow(), "gpt-5.6-terra", tmp_path)
     dialog.show_question(
         GrillQuestion(
-            text="Який ринок?",
-            options=["Мобільні ігри", "Веб", "Своя відповідь"],
-            rationale="Потрібна конкретика",
+            text="Which market?",
+            options=["Mobile games", "Web", "Custom answer"],
+            rationale="More detail needed",
         )
     )
     assert [button.text() for button in dialog.option_buttons] == [
-        "Мобільні ігри",
-        "Веб",
-        "Своя відповідь",
+        "Mobile games",
+        "Web",
+        "Custom answer",
     ]
     dialog.deleteLater()
 
@@ -56,12 +56,12 @@ def test_ready_page_shows_diff(tmp_path: Path) -> None:
     dialog = GrillDialog(_workflow(), "gpt-5.6-terra", tmp_path)
     dialog.show_outcome(
         GrillOutcome(
-            summary="Ринок: мобільні ігри",
-            rewritten_tasks={"t1": "Нова задача"},
+            summary="Market: mobile games",
+            rewritten_tasks={"t1": "New task"},
         )
     )
-    assert "Стара задача" in dialog.diff_text()
-    assert "Нова задача" in dialog.diff_text()
+    assert "Old task" in dialog.diff_text()
+    assert "New task" in dialog.diff_text()
     dialog.deleteLater()
 
 
@@ -70,11 +70,11 @@ def make_calibration() -> CalibrationReport:
         node_id="stop-1",
         node_title="Calibration Stop",
         task_id="task-1",
-        task_title="Зробити карту",
-        workflow_name="Карти",
+        task_title="Create a map",
+        workflow_name="Maps",
         attempt=1,
         threshold=1,
-        points=[RejectionPoint(title="Сітка з'їхала")],
+        points=[RejectionPoint(title="The grid shifted")],
     )
 
 
@@ -138,24 +138,24 @@ def test_review_feedback_mode_shows_an_editable_instruction(tmp_path: Path) -> N
         _workflow(),
         "gpt-5.6-terra",
         tmp_path,
-        review_feedback={"verdict": False, "reason": "Контур неточний"},
+        review_feedback={"verdict": False, "reason": "The outline is inaccurate"},
     )
     dialog.show_outcome(
         GrillOutcome(
-            summary="Правки узгоджено",
-            feedback="Перемалюй лише зовнішній контур",
+            summary="Revisions agreed",
+            feedback="Redraw only the outer outline",
         )
     )
 
-    assert "Обговорити правки" in dialog.windowTitle()
-    assert dialog.run_button.text() == "Відправити правки"
+    assert "Discuss revisions" in dialog.windowTitle()
+    assert dialog.run_button.text() == "Send revisions"
     assert dialog.edit_button.isHidden()
-    assert "зовнішній контур" in dialog.diff_text()
-    dialog.feedback_editor.setPlainText("Не змінюй дах")
+    assert "outer outline" in dialog.diff_text()
+    dialog.feedback_editor.setPlainText("Do not change the roof")
     dialog._decide("run")
 
     assert dialog.outcome is not None
-    assert dialog.outcome.feedback == "Не змінюй дах"
+    assert dialog.outcome.feedback == "Do not change the roof"
     dialog.close()
 
 
@@ -169,21 +169,21 @@ def test_dialog_emits_each_answer_for_incremental_persistence(
         tmp_path,
         review_feedback={
             "verdict": False,
-            "grill_transcript": [{"question": "Що виправити?", "answer": "Контур"}],
+            "grill_transcript": [{"question": "What should change?", "answer": "Outline"}],
         },
     )
     snapshots: list[list[dict[str, str]]] = []
     dialog.transcript_changed.connect(snapshots.append)
     dialog.show_question(
-        GrillQuestion(text="Що зберегти?", options=["Дах", "Своя відповідь"])
+        GrillQuestion(text="What should stay?", options=["Roof", "Custom answer"])
     )
 
-    dialog._submit("Дах")
+    dialog._submit("Roof")
 
     assert snapshots == [
         [
-            {"question": "Що виправити?", "answer": "Контур"},
-            {"question": "Що зберегти?", "answer": "Дах"},
+            {"question": "What should change?", "answer": "Outline"},
+            {"question": "What should stay?", "answer": "Roof"},
         ]
     ]
     dialog.close()

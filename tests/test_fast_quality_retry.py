@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Self
+from typing import Any
 
 import pytest
+from typing_extensions import Self
 
 from flowai import codex_adapter
 from flowai.codex_adapter import AgentRun
@@ -64,7 +65,7 @@ def test_same_defect_different_wording_has_one_stable_id() -> None:
     second = normalize_issue(
         {
             "category": "clean_plate",
-            "description": "У нижньому правому куті досі видно шов патча",
+            "description": "A patch seam is still visible at the bottom right",
             "target_files": ["position_E21/ai_clean_plate_registered.png"],
         }
     )
@@ -85,7 +86,7 @@ def test_same_defect_different_wording_pauses_after_second(
     reviews = iter(
         [
             "Visible seam on the clean plate patch boundary",
-            "На clean plate усе ще видно шов у межі патча",
+            "The clean plate still shows a seam at the patch boundary",
         ]
     )
 
@@ -95,7 +96,7 @@ def test_same_defect_different_wording_pauses_after_second(
                 {
                     "verdict": False,
                     "score": 45,
-                    "reason": "Потрібне виправлення",
+                    "reason": "Fix required",
                     "must_fix": [next(reviews)],
                 },
                 ensure_ascii=False,
@@ -104,7 +105,7 @@ def test_same_defect_different_wording_pauses_after_second(
 
     monkeypatch.setattr(codex_adapter, "FAKE_RESPONDER", responder)
     entry = FlowNode.create("entry")
-    entry.config["text"] = "Перевір candidate"
+    entry.config["text"] = "Check the candidate"
     reviewer = FlowNode.create("task_reviewer")
     reviewer.config["model"] = "reviewer-model"
     result = FlowNode.create("result")
@@ -230,7 +231,7 @@ def test_legacy_retry_keeps_engine_state_out_of_executor_work(tmp_path: Path) ->
         {
             "verdict": False,
             "score": 45,
-            "reason": "Потрібні правки",
+            "reason": "Revisions needed",
             "must_fix": [
                 "Visible clean plate seam must be reconstructed",
                 "progress.json checkpoint and next_step_allowed are stale",
@@ -381,7 +382,7 @@ def test_result_true_atomically_advances_project_state(
 
     monkeypatch.setattr(codex_adapter, "FAKE_RESPONDER", responder)
     manager = FlowNode.create("tasks_manager")
-    manager.config["tasks"] = [{"id": "t1", "prompt": "Перевірити"}]
+    manager.config["tasks"] = [{"id": "t1", "prompt": "Review"}]
     reviewer = FlowNode.create("task_reviewer")
     reviewer.config["model"] = "reviewer-model"
     result = FlowNode.create("result")
@@ -624,8 +625,8 @@ def test_task_thread_does_not_leak_previous_task_context(
     monkeypatch.setattr(codex_adapter, "FAKE_RESPONDER", responder)
     manager = FlowNode.create("tasks_manager")
     manager.config["tasks"] = [
-        {"id": "t1", "prompt": "Перший"},
-        {"id": "t2", "prompt": "Другий"},
+        {"id": "t1", "prompt": "First"},
+        {"id": "t2", "prompt": "Second"},
     ]
     executor = FlowNode.create("executor")
     executor.config.update({"model": "executor-model", "memory": "task_thread"})
@@ -740,13 +741,7 @@ def test_legacy_flow_loads_with_safe_defaults() -> None:
 
 
 def test_current_problem_flow_migrates_with_retry_guard() -> None:
-    root = Path(__file__).resolve().parents[1]
-    path = (
-        root
-        / "!_projects"
-        / "ai-flow-20260821-162833"
-        / "ai-flow-20260821-162833.flowai.json"
-    )
+    path = Path(__file__).parent / "fixtures" / "retry-guard.flowai.json"
     workflow = Workflow.from_dict(json.loads(path.read_text(encoding="utf-8")))
     executor = workflow.nodes_of_kind("executor")[0]
     reviewer = workflow.nodes_of_kind("task_reviewer")[0]

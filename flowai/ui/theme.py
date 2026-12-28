@@ -16,6 +16,7 @@ QToolBar {{
     border-bottom: 1px solid {c["border"]};
     spacing: {SPACE["sm"]}px; padding: {SPACE["sm"]}px {SPACE["md"]}px;
 }}
+QWidget#toolbarSpacer {{ background: transparent; }}
 QToolButton, QPushButton {{
     background: {c["surface_raised"]}; border: 1px solid {c["border"]};
     border-radius: {RADII["sm"]}px; color: {c["text"]};
@@ -95,6 +96,7 @@ QDockWidget::close-button {{
 }}
 QWidget#dockWidthHandle {{ background: {c["border_strong"]}; }}
 QWidget#dockWidthHandle:hover {{ background: {c["focus"]}; }}
+QLabel#workspaceStatus, QLabel#activitySpinner {{ background: transparent; border: none; }}
 QLabel#workspaceStatus {{ color: {c["text_dim"]}; font-size: 17px; font-weight: 700; }}
 QLabel#workspaceStatus[state="running"] {{ color: #60A5FA; }}
 QLabel#workspaceStatus[state="attention"] {{ color: {c["warning"]}; }}
@@ -138,7 +140,11 @@ QScrollBar:vertical {{ background: transparent; width: 10px; margin: 0; }}
 QScrollBar::handle:vertical {{
     background: {c["border_strong"]}; border-radius: 5px; min-height: 32px;
 }}
-QScrollBar::handle:vertical:hover {{ background: {c["text_dim"]}; }}
+QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 0; }}
+QScrollBar::handle:horizontal {{
+    background: {c["border_strong"]}; border-radius: 5px; min-width: 32px;
+}}
+QScrollBar::handle:hover {{ background: {c["text_dim"]}; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
 QSplitter::handle {{ background: {c["border"]}; }}
 QFrame#rejectionCard {{

@@ -1,109 +1,109 @@
-# FlowAI: 11 правок і сучасний інтерфейс · План імплементації
+# FlowAI implementation plan for 11 changes and a redesigned interface
 
-> **Для агентів-виконавців:** ОБОВ'ЯЗКОВИЙ САБ-СКІЛ: використайте `superpowers:subagent-driven-development` (рекомендовано) або `superpowers:executing-plans`, щоб виконувати план задача за задачею. Кроки позначені чекбоксами (`- [ ]`).
+> **Historical implementation plan.** The original workflow called for `superpowers:subagent-driven-development` or `superpowers:executing-plans`, working through each task in turn and tracking steps with `- [ ]`.
 
-**Мета:** розширити FlowAI 0.4 до версії, де програма стартує без вікна консолі, запуск переживає сон ПК, кожне завдання має власний бюджет спроб, чат показує живі дії агента з інтерактивними файлами, інтерфейс має єдину сучасну дизайн-систему з темними шапками вікон і плавними анімаціями, а Flow можна скласти або уточнити за допомогою AI через власний MCP-сервер.
+**Goal.** Extend FlowAI 0.4 with console-free startup, recovery after system sleep, per-task attempt budgets and live agent activity with interactive files. Use a consistent interface with dark native title bars and smooth animations. Support AI-assisted Flow construction and clarification through an integrated MCP server.
 
-**Архітектура:** рушій (`flowai/engine.py`) лишається єдиним джерелом правди про стан запуску — усі нові лічильники живуть у `RunCheckpoint`, щоб переживати паузу й втручання. UI ніколи не рахує стан сам, а лише відмальовує події з `on_event`. Новий функціонал виноситься в окремі модулі (`flowai/run_stats.py`, `flowai/grill.py`, `flowai/mcp/`, `flowai/ui/log_panel.py`, `flowai/ui/paths.py`), щоб не роздувати `main_window.py`, який уже 2946 рядків.
+**Architecture.** The engine (`flowai/engine.py`) owns run state. Store all new counters in `RunCheckpoint` to survive pauses and interventions. The UI renders `on_event` events. Separate statistics, interviews, MCP, logs and file actions into `flowai/run_stats.py`, `flowai/grill.py`, `flowai/mcp/`, `flowai/ui/log_panel.py` and `flowai/ui/paths.py` to keep `main_window.py` from growing beyond its existing 2,946 lines.
 
-**Стек:** Python ≥3.10, PySide6 6.9–6.x, `openai-codex` 0.147, `mcp` (додається), pytest 9.
+**Stack.** Python ≥3.10, PySide6 6.9–6.x, `openai-codex` 0.147, `mcp` (new dependency) and pytest 9.
 
-## Глобальні обмеження
+## Global constraints
 
-- **`FLOW_FORMAT_VERSION` лишається `2`.** `Workflow.from_dict` кидає `UnsupportedFlowFormat` для будь-якої версії, меншої за поточну, тож підняття версії зламає наявні `!_projects/*.flowai.json`. Усі нові поля конфігів додаються з дефолтами у `_default_config`, і старі файли мають відкриватися без змін.
-- **Мова інтерфейсу — українська.** Усі нові підписи, кнопки, тексти помилок і повідомлень журналу — українською, у тому ж тоні, що й наявні.
-- **Ніяких нових мережевих залежностей.** Codex працює через збережений вхід у ChatGPT; OpenAI API-ключ не використовується ніде.
-- **Тести не мають ходити в мережу.** Рушійні тести працюють у режимі `FLOWAI_FAKE_CODEX=1`; UI-тести — з `QT_QPA_PLATFORM=offscreen`.
-- **Кожна задача завершується запуском тестів і комітом.**
-- Команда тестів: `.venv\Scripts\python -m pytest tests/ -q` з кореня `C:\Users\illia\Documents\DDA PF\FlowAI`.
-- Лінтер: `.venv\Scripts\python -m ruff check flowai tests` — має бути чисто перед комітом.
+- **Keep `FLOW_FORMAT_VERSION` at `2`.** `Workflow.from_dict` raises `UnsupportedFlowFormat` for earlier versions. Increasing the format version would break existing `!_projects/*.flowai.json` files. Add settings with defaults in `_default_config` so existing projects open unchanged.
+- **Consistent interface language.** Use the application's language and tone for all new labels, buttons, errors and log messages. This edition uses English throughout.
+- **No new network dependencies.** Codex uses the saved ChatGPT sign-in without an OpenAI API key.
+- **Offline tests.** Use `FLOWAI_FAKE_CODEX=1` for engine tests and `QT_QPA_PLATFORM=offscreen` for UI tests.
+- **Run tests and make a commit at the end of each task.**
+- Run `.venv\Scripts\python -m pytest tests/ -q` from the repository root at `C:\dev\FlowAI`.
+- Run `.venv\Scripts\python -m ruff check flowai tests` and resolve lint errors before committing.
 
-## Рішення, ухвалені на grill-сесії
+## Decisions from the planning interview
 
-| № | Правка | Рішення |
+| No. | Change | Decision |
 |---|---|---|
-| 0 | Консоль при запуску | `pythonw.exe` замість `python.exe`, `[project.gui-scripts]` замість `[project.scripts]`, ярлик `FlowAI.lnk`, видалений мертвий код із `CREATE_NEW_CONSOLE` |
-| 1 | Ліміт спроб на завдання | Нове поле `task_attempt_limit` у Result (дефолт 2), лічильник на `active_task_id`, третій жовтий порт `EXHAUSTED`, авто-продовження без діалогу, провалене завдання фінальне й видиме у підсумку |
-| 2 | Живі дії + файли в чаті | `QTextBrowser` + закріплений живий рядок із плавною пульсацією; джерело дій — `TurnHandle.stream()`; проміжні файли зі стриму **та** власного `QFileSystemWatcher`; у журнал іде компактний рядок на завершений крок |
-| 3 | Сон ПК | Не переривати агента ні при сні, ні при локі; `TurnStatus.interrupted` більше ніколи не вважається успіхом |
-| 4 | GrillMe перед стартом | Один сеанс на весь Flow → переписані промпти завдань із диффом; зміни лягають у Flow як звичайне редагування (undo, dirty); без автоматичного ліміту питань |
-| 5 | Темне вікно Files | Прибрати смугастість, білий текст, заголовок кольором ноди |
-| 6 | Сумарний час завдань | Час завдання = від активації до completed/failed; сума показується у футері блока |
-| 7 | Stats | Час + токени + % контексту, перемикач «Цей запуск / Усі запуски» |
-| 8 | MCP | Окремий файловий stdio-сервер `python -m flowai.mcp`, спільний для внутрішнього агента та зовнішніх клієнтів |
-| 9 | Новий Flow через AI | Агент читає робочу папку read-only, попередні Flow і `guides/*.md`; вибір моделі; GrillMe увімкнено за замовчуванням |
-| 10 | Результати при поверненні | Окреме вікно «Результати» по прапорцю `unread_result` |
-| UI | Шапка вікон | Темна системна шапка через DWM для всіх вікон; безрамкові вікна не робимо |
-| UI | Глибина правок | Єдина дизайн-система: токени в `design.py`, тема генерується з них, локальні `setStyleSheet` прибрані |
-| UI | Анімації | Функціональні плюс канвас: плавна пульсація замість блимання 550 мс, 60 fps лише для активних нод, біжучий пунктир по активному ребру, анімовані кнопки й поява вікон |
-| UI | Шрифти | Вбудовані Inter (інтерфейс) і JetBrains Mono (промпти, JSON, шляхи), єдина шкала, одне джерело розміру |
-| UI | Палітра | Та сама темно-синя база з фіолетовим акцентом, але з ієрархією поверхонь, радіусами 8/12/16, тінями й фокус-кільцем |
+| 0 | Console at startup | Switch from `python.exe` to `pythonw.exe` and from `[project.scripts]` to `[project.gui-scripts]`. Add `FlowAI.lnk` and remove dead `CREATE_NEW_CONSOLE` code |
+| 1 | Per-task attempts | Add `task_attempt_limit` to Result with default 2, count by `active_task_id` and add a yellow `EXHAUSTED` port. Advance automatically and show terminal failures in the summary |
+| 2 | Live activity and files | Use `QTextBrowser` and a pinned pulsing row. Read `TurnHandle.stream()`, combine streamed files with `QFileSystemWatcher` observations and append a compact line per finished step |
+| 3 | System sleep | Leave agents running on sleep and lock. Never count `TurnStatus.interrupted` as success |
+| 4 | GrillMe before running | Interview once per Flow with no fixed question cap. Show a diff and apply prompt changes with normal undo and dirty tracking |
+| 5 | Dark Files window | Remove striping, use white text and match headers to node colors |
+| 6 | Total task time | Measure activation through completion or failure and show the sum in the node footer |
+| 7 | Stats | Show duration, tokens and context percentage for this run or all runs |
+| 8 | MCP | Share a file-based stdio server launched with `python -m flowai.mcp` between the built-in agent and external clients |
+| 9 | Create a Flow with AI | Give the agent read-only access to the workspace, previous Flows and `guides/*.md`. Allow model selection and enable GrillMe by default |
+| 10 | Results on return | Open a Results window when `unread_result` is set |
+| UI | Window frames | Apply dark native title bars via DWM to all windows and keep native frames |
+| UI | Shared styles | Define design tokens in `design.py` and generate the theme centrally. Remove local `setStyleSheet` calls |
+| UI | Motion | Replace the 550 ms blink with a smooth pulse, animate active nodes at 60 fps, move dashes along the active edge and animate buttons and window entrances |
+| UI | Fonts | Bundle Inter for UI and JetBrains Mono for prompts, JSON and paths. Use one type scale and one source for sizes |
+| UI | Palette | Retain the dark blue base and violet accent. Add surface levels, 8/12/16 px corner radii, shadows and a focus ring |
 
-## Структура файлів
+## File structure
 
-**Нові:**
-- `flowai/run_stats.py` — чиста агрегація подій запуску в статистику (без Qt).
-- `flowai/run_history.py` — читання `runs/*/flowai-run.json`.
-- `flowai/grill.py` — сеанс GrillMe: питання, відповіді, збирання підсумку (без Qt).
-- `flowai/mcp/__init__.py`, `flowai/mcp/__main__.py`, `flowai/mcp/server.py`, `flowai/mcp/drafts.py`, `flowai/mcp/guides.py` — MCP-сервер.
-- `flowai/ui/paths.py` — відкриття файлу, показ у Провіднику, копіювання шляху/картинки, збірка контекстного меню.
-- `flowai/ui/log_panel.py` — панель журналу: `QTextBrowser` + живий рядок.
-- `flowai/ui/file_watch.py` — спостерігач за робочими папками під час запуску.
-- `flowai/ui/stats_dialog.py` — вікно Stats.
-- `flowai/ui/results_dialog.py` — вікно «Результати».
-- `flowai/ui/grill_dialog.py` — вікно питань GrillMe і фінальне вікно з диффом.
-- `flowai/ui/run_start_dialog.py` — вибір «Запустити / GrillMe» після Run.
-- `flowai/ui/flow_composer_dialog.py` — складання Flow через AI.
-- `flowai/ui/design.py` — токени дизайну: палітра, типографіка, радіуси, відступи, тривалості.
-- `flowai/ui/platform.py` — темна системна шапка вікон через DWM.
-- `flowai/ui/typography.py` — завантаження вбудованих шрифтів.
-- `flowai/ui/icons.py` — рендер SVG-іконок у колір теми.
-- `flowai/ui/controls.py` — `AnimatedButton` трьох рівнів із плавним hover.
-- `flowai/ui/motion.py` — пульсація, поява вікон, `AnimatedDialog`.
-- `flowai/ui/assets/fonts/`, `flowai/ui/assets/icons/` — вбудовані шрифти та іконки.
-- `guides/` — папка md-довідників, які подає MCP.
+**New files**
+- `flowai/run_stats.py` aggregates run events without Qt.
+- `flowai/run_history.py` reads `runs/*/flowai-run.json`.
+- `flowai/grill.py` handles GrillMe questions, answers and summaries without Qt.
+- `flowai/mcp/__init__.py`, `flowai/mcp/__main__.py`, `flowai/mcp/server.py`, `flowai/mcp/drafts.py` and `flowai/mcp/guides.py` implement MCP.
+- `flowai/ui/paths.py` opens files and folders, copies paths and images, and builds context menus.
+- `flowai/ui/log_panel.py` provides a `QTextBrowser` log with a live row.
+- `flowai/ui/file_watch.py` watches workspace folders during execution.
+- `flowai/ui/stats_dialog.py` contains the Stats window.
+- `flowai/ui/results_dialog.py` contains the Results window.
+- `flowai/ui/grill_dialog.py` presents questions and a final diff.
+- `flowai/ui/run_start_dialog.py` offers an immediate run or a GrillMe interview.
+- `flowai/ui/flow_composer_dialog.py` builds Flows with AI.
+- `flowai/ui/design.py` defines palette, type, corner radii, spacing and durations.
+- `flowai/ui/platform.py` sets dark native title bars through DWM.
+- `flowai/ui/typography.py` loads bundled fonts.
+- `flowai/ui/icons.py` colors SVG icons using the theme.
+- `flowai/ui/controls.py` provides `AnimatedButton` with three visual levels and smooth hover feedback.
+- `flowai/ui/motion.py` handles pulse, window entrances and `AnimatedDialog`.
+- `flowai/ui/assets/fonts/` and `flowai/ui/assets/icons/` contain bundled fonts and icons.
+- `guides/` contains the Markdown guides served over MCP.
 
-**Змінюються:**
-- `flowai/models.py` — третій порт Result, `task_attempt_limit`, статус `failed` у завданнях.
-- `flowai/engine.py` — per-task лічильник, час завдань, токени, стрим-колбек, `{{grill_summary}}`.
-- `flowai/codex_adapter.py` — стрим замість `turn.run()`, обробка `interrupted`, збір `usage`.
-- `flowai/ui/canvas.py` — жовтий порт, червоний хрестик, час завдань.
-- `flowai/ui/inspector.py` — поле ліміту спроб.
-- `flowai/ui/main_window.py` — кнопка Stats, підключення нових вікон і панелі журналу, обробка сну.
-- `flowai/ui/theme.py` — повністю переписується: QSS генерується з токенів `design.py`.
-- `flowai/app.py` — шрифти, темні шапки, збірка стилю.
-- `start-flowai.cmd`, `install.ps1` — запуск без консолі та ярлик.
-- `pyproject.toml` — залежність `mcp`, `gui-scripts`, package-data для шрифтів та іконок.
-- `README.md`, `DOCUMENTATION.md`, `FLOWAI_NODE_GUIDE.md` — опис нових можливостей.
+**Files to update**
+- `flowai/models.py` adds Result's third port, `task_attempt_limit` and the `failed` task state.
+- `flowai/engine.py` adds per-task counters, timing, token usage, a streaming callback and `{{grill_summary}}`.
+- `flowai/codex_adapter.py` switches from `turn.run()` to streaming, handles `interrupted` and collects `usage`.
+- `flowai/ui/canvas.py` displays the yellow port, red cross and task time.
+- `flowai/ui/inspector.py` adds the attempt limit field.
+- `flowai/ui/main_window.py` wires up Stats, dialogs, the log panel and sleep handling.
+- `flowai/ui/theme.py` will generate all QSS from the tokens in `design.py`.
+- `flowai/app.py` loads fonts, enables dark title bars and assembles styles.
+- `start-flowai.cmd` and `install.ps1` handle the console-free launch and shortcut.
+- `pyproject.toml` adds the `mcp` dependency, `gui-scripts` and package data for fonts and icons.
+- `README.md`, `DOCUMENTATION.md` and `FLOWAI_NODE_GUIDE.md` document the new features.
 
 ---
 
-# ФАЗА 0 — болючі дрібниці, які заважають щодня (правки 0 і 3)
+# PHASE 0 — Daily annoyances (changes 0 and 3)
 
-### Задача 0: Прибрати консольне вікно при запуску
+### Task 0: Hide the console window on startup
 
-**Файли:**
-- Змінити: `start-flowai.cmd`
-- Змінити: `pyproject.toml:17-18` (`[project.scripts]`)
-- Змінити: `install.ps1` (створення ярлика без консолі)
-- Змінити: `flowai/codex_adapter.py:303-313` (видалити мертвий `start_chatgpt_login`)
-- Тест: `tests/test_launcher.py`
+**Files**
+- Modify: `start-flowai.cmd`
+- Modify: `pyproject.toml:17-18` (`[project.scripts]`)
+- Modify `install.ps1` to create a shortcut that opens the GUI directly.
+- Modify `flowai/codex_adapter.py:303-313` to remove the unused `start_chatgpt_login` function.
+- Test with `tests/test_launcher.py`.
 
-**Інтерфейси:**
-- Виробляє: `FlowAI.lnk` у корені проєкту, який запускає `pythonw.exe -m flowai` без вікна консолі.
-- Споживає: нічого з інших задач; цю задачу можна робити першою і незалежно.
+**Interfaces**
+- Output is a `FlowAI.lnk` shortcut at the project root that launches `pythonw.exe -m flowai` without a console window.
+- This task has no dependencies and can be completed first.
 
-**Три різні причини, чому зараз відкривається cmd:**
+**Three reasons a command prompt opens**
 
-1. `start-flowai.cmd` виконує `"%FLOWAI_PYTHON%" -m flowai`, де `FLOWAI_PYTHON` — це `python.exe`. Це **консольний** застосунок, тож вікно cmd висить увесь сеанс роботи програми, а не блимає на секунду.
-2. `pyproject.toml` оголошує точку входу в секції `[project.scripts]`, і setuptools генерує `flowai.exe` як консольний лаунчер. Той самий ефект, якщо запускати через `.venv\Scripts\flowai.exe`.
-3. `flowai/codex_adapter.py:303` містить `start_chatgpt_login()`, який відкриває `cmd.exe /k codex login` із прапорцем `CREATE_NEW_CONSOLE`. Це **мертвий код**: вхід у ChatGPT уже йде через SDK у `flowai/ui/login_dialog.py:44` (`codex.login_chatgpt()`), і жоден виклик `start_chatgpt_login` у проєкті не лишився.
+1. `start-flowai.cmd` runs `"%FLOWAI_PYTHON%" -m flowai` with `FLOWAI_PYTHON` set to `python.exe`. This is a **console** application, so the command prompt stays open for the entire session.
+2. `pyproject.toml` declares the entry point under `[project.scripts]`. Setuptools builds `flowai.exe` as a console launcher, so starting `.venv\Scripts\flowai.exe` has the same effect.
+3. `flowai/codex_adapter.py:303` contains `start_chatgpt_login()`, which starts `cmd.exe /k codex login` with the `CREATE_NEW_CONSOLE` flag. This is **dead code**. ChatGPT sign-in already uses the SDK in `flowai/ui/login_dialog.py:44` (`codex.login_chatgpt()`), and nothing calls `start_chatgpt_login`.
 
-**Чому не втрачаємо діагностику.** Нинішній `if errorlevel 1 pause` у `.cmd` — єдине, що показувало помилку старту. Замість нього працює наявна інфраструктура: `configure_logging()` пише файли журналів, `install_exception_hooks()` ловить необроблені винятки, `UiHangWatchdog` фіксує зависання, а шляхи до всіх цих файлів показує **Довідка → Про програму**. Тобто після переходу на `pythonw` помилки не зникають, вони просто перестають вимагати відкритої консолі.
+**Diagnostics remain available.** Previously, `if errorlevel 1 pause` in `.cmd` was the only visible indication of a startup failure. `configure_logging()` writes logs, `install_exception_hooks()` records unhandled exceptions and `UiHangWatchdog` captures hangs. **Help → About** lists the file paths. Switching to `pythonw` preserves the records without requiring an open console.
 
-- [ ] **Крок 1: Написати падаючий тест**
+- [ ] **Step 1: Write a failing test**
 
-Створити `tests/test_launcher.py`:
+Create `tests/test_launcher.py` with the following content.
 
 ```python
 from __future__ import annotations
@@ -114,7 +114,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_launcher_uses_pythonw() -> None:
-    """Консольний python.exe тримає вікно cmd відкритим на весь сеанс."""
+    """The console version of python.exe keeps cmd open for the entire session."""
     text = (PROJECT_ROOT / "start-flowai.cmd").read_text(encoding="utf-8")
     assert "pythonw.exe" in text
     assert "python.exe\" -m flowai" not in text
@@ -133,14 +133,14 @@ def test_no_new_console_is_spawned() -> None:
     assert "cmd.exe" not in text
 ```
 
-- [ ] **Крок 2: Запустити тести і переконатися, що вони падають**
+- [ ] **Step 2: Run the tests and confirm they fail**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_launcher.py -q`
-Очікується: FAIL — усі три тести, бо зараз використовується `python.exe`, секція `[project.scripts]` і `CREATE_NEW_CONSOLE`.
+Run: `.venv\Scripts\python -m pytest tests/test_launcher.py -q`
+All three tests should fail because the current launcher uses `python.exe`, `[project.scripts]` and `CREATE_NEW_CONSOLE`.
 
-- [ ] **Крок 3: Перевести `.cmd` на `pythonw` і від'єднати процес**
+- [ ] **Step 3: Switch `.cmd` to `pythonw` and detach the process**
 
-Замінити вміст `start-flowai.cmd` на:
+Replace the contents of `start-flowai.cmd`.
 
 ```bat
 @echo off
@@ -149,54 +149,54 @@ set "FLOWAI_ROOT=%~dp0"
 set "FLOWAI_PYTHONW=%FLOWAI_ROOT%.venv\Scripts\pythonw.exe"
 
 if not exist "%FLOWAI_PYTHONW%" (
-  echo FlowAI ще не встановлено. Запускаю install.ps1...
+  echo FlowAI is not installed yet. Running install.ps1...
   powershell -NoProfile -ExecutionPolicy Bypass -File "%FLOWAI_ROOT%install.ps1"
   if errorlevel 1 pause & exit /b 1
 )
 
 cd /d "%FLOWAI_ROOT%"
-rem start від'єднує процес, тому вікно cmd закривається одразу,
-rem а pythonw.exe не створює консолі взагалі.
+rem start detaches the process so the command window can close immediately.
+rem pythonw.exe runs without opening a console.
 start "" "%FLOWAI_PYTHONW%" -m flowai
 exit /b 0
 ```
 
-- [ ] **Крок 4: Зробити точку входу GUI-скриптом**
+- [ ] **Step 4: Declare a GUI entry point**
 
-У `pyproject.toml` замінити:
+In `pyproject.toml`, locate this section.
 
 ```toml
 [project.scripts]
 flowai = "flowai.app:main"
 ```
 
-на:
+Replace it with the following section.
 
 ```toml
 [project.gui-scripts]
 flowai = "flowai.app:main"
 ```
 
-Перевстановити пакет, щоб перегенерувався лаунчер:
+Reinstall the package to regenerate the launcher.
 
-Виконати: `.venv\Scripts\python -m pip install -e .`
-Очікується: `Successfully installed flowai-desktop`
+Run: `.venv\Scripts\python -m pip install -e .`
+Expected: `Successfully installed flowai-desktop`
 
-- [ ] **Крок 5: Видалити мертвий код із консоллю**
+- [ ] **Step 5: Remove the unused console code**
 
-У `flowai/codex_adapter.py` повністю видалити функцію `start_chatgpt_login` (рядки 303–313). Якщо після цього імпорт `sys` більше ніде у файлі не використовується — прибрати і його; `subprocess` лишається потрібним для `login_status`.
+Delete `start_chatgpt_login` (lines 303–313) from `flowai/codex_adapter.py`. Remove the `sys` import if it has no remaining uses. Keep `subprocess` for `login_status`.
 
-Переконатися, що видалення нічого не зламало:
+Check that the removal has no side effects.
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_auth_ui.py -q`
-Очікується: PASS.
+Run: `.venv\Scripts\python -m pytest tests/test_auth_ui.py -q`
+Expected: PASS.
 
-- [ ] **Крок 6: Створювати ярлик без консолі під час встановлення**
+- [ ] **Step 6: Create a shortcut during installation**
 
-Дописати в кінець `install.ps1`:
+Append the following to `install.ps1`.
 
 ```powershell
-Write-Host "Створення ярлика FlowAI..."
+Write-Host "Creating the FlowAI shortcut..."
 $shortcutPath = Join-Path $flowaiRoot "FlowAI.lnk"
 $pythonwPath = Join-Path $venvPath "Scripts\pythonw.exe"
 $shell = New-Object -ComObject WScript.Shell
@@ -209,63 +209,63 @@ $shortcut.Description = "FlowAI"
 $shortcut.Save()
 
 Write-Host ""
-Write-Host "FlowAI встановлено. Запустіть FlowAI.lnk або start-flowai.cmd"
+Write-Host "FlowAI is installed. Launch FlowAI.lnk or start-flowai.cmd"
 ```
 
-Додати `FlowAI.lnk` у `.gitignore` — ярлик створюється локально під конкретні шляхи й не має потрапляти в репозиторій.
+Add `FlowAI.lnk` to `.gitignore`. The shortcut uses machine-specific paths and should stay local.
 
-- [ ] **Крок 7: Прогнати тести й лінтер**
+- [ ] **Step 7: Run the tests and linter**
 
-Виконати: `.venv\Scripts\python -m pytest tests/ -q`
-Очікується: PASS.
-Виконати: `.venv\Scripts\python -m ruff check flowai tests`
-Очікується: `All checks passed!`
+Run: `.venv\Scripts\python -m pytest tests/ -q`
+Expected: PASS.
+Run: `.venv\Scripts\python -m ruff check flowai tests`
+Expected: `All checks passed!`
 
-- [ ] **Крок 8: Ручна перевірка**
+- [ ] **Step 8: Check manually**
 
-Подвійним кліком запустити `FlowAI.lnk` — вікно консолі не має з'явитися взагалі. Потім запустити `start-flowai.cmd` — вікно cmd має зникнути одразу після старту програми, а не висіти поруч із нею. Перевірити, що програма нормально працює й закривається.
+Double-click `FlowAI.lnk`. No console should appear. Launch `start-flowai.cmd` and confirm the command prompt closes as soon as FlowAI starts. Check that the application runs and exits normally.
 
-- [ ] **Крок 9: Оновити документацію**
+- [ ] **Step 9: Update the documentation**
 
-У `README.md` у розділі встановлення пункт 3 замінити на:
+Replace step 3 in the installation section of `README.md` with the following text.
 
 ```markdown
-3. Запустіть **FlowAI.lnk** (створюється під час встановлення) або
-   `start-flowai.cmd`. Обидва шляхи запускають програму без вікна консолі.
-   Якщо програма не стартує, шляхи до журналів і звіту про збій показує
-   **Довідка → Про програму**.
+3. Open **FlowAI.lnk** (created during installation) or
+   `start-flowai.cmd`. Both launchers run the app without a persistent console window.
+   For startup problems, find the log and crash report paths under
+   **Help → About**.
 ```
 
-- [ ] **Крок 10: Коміт**
+- [ ] **Step 10: Commit**
 
 ```bash
 git add start-flowai.cmd pyproject.toml install.ps1 flowai/codex_adapter.py .gitignore README.md tests/test_launcher.py
-git commit -m "fix: запуск без вікна консолі через pythonw і gui-script"
+git commit -m "fix: launch the GUI with pythonw and a GUI script"
 ```
 
 ---
 
-### Задача 1: Перерваний хід агента більше не вважається успішним
+### Task 1: Handle interrupted agent turns correctly
 
-**Файли:**
-- Змінити: `flowai/codex_adapter.py` (додати виняток і розбір статусу ходу)
-- Змінити: `flowai/engine.py:206-224` (`pause`), `flowai/engine.py:550-600` (`_execute_with_retries`)
-- Змінити: `flowai/ui/main_window.py:2858-2865` (обробка `WM_WTSSESSION_CHANGE`)
-- Тест: `tests/test_core.py`
+**Files**
+- Modify `flowai/codex_adapter.py` to add an exception and parse turn status.
+- Modify: `flowai/engine.py:206-224` (`pause`), `flowai/engine.py:550-600` (`_execute_with_retries`)
+- Modify `flowai/ui/main_window.py:2858-2865` to handle `WM_WTSSESSION_CHANGE`.
+- Test with `tests/test_core.py`.
 
-**Інтерфейси:**
-- Виробляє: `codex_adapter.TurnInterrupted(RuntimeError)`; `codex_adapter.agent_run_from_turn(result: Any, thread_id: str) -> AgentRun` — піднімає `TurnInterrupted`, якщо `result.status` дорівнює `interrupted`, інакше повертає `AgentRun`.
-- Споживає: наявний `AgentRun`, наявний `normalize_items`.
+**Interfaces**
+- Add `codex_adapter.TurnInterrupted(RuntimeError)` and `codex_adapter.agent_run_from_turn(result: Any, thread_id: str) -> AgentRun`. Raise `TurnInterrupted` when `result.status` is `interrupted`. Otherwise return `AgentRun`.
+- Use the existing `AgentRun` and `normalize_items`.
 
-**Чому це баг.** Windows шле `PBT_APMSUSPEND` → `MainWindow._set_system_pause_reason("sleep", True)` → `WorkflowRunner.pause()` → `CodexAdapter.cancel_active()` → `turn.interrupt()`. SDK повертає `TurnResult` зі `status == TurnStatus.interrupted` **без винятку** (`_raise_for_failed_turn` реагує лише на `failed`). `run_agent` бере `result.final_response or ""` — і нода завершується як `success` із порожнім текстом. Гілка `interrupted_by_system` у `_execute_with_retries` не спрацьовує, бо винятку немає.
+**Failure sequence.** Windows sends `PBT_APMSUSPEND` → `MainWindow._set_system_pause_reason("sleep", True)` → `WorkflowRunner.pause()` → `CodexAdapter.cancel_active()` → `turn.interrupt()`. The SDK returns a `TurnResult` with `status == TurnStatus.interrupted` **without raising an exception** (`_raise_for_failed_turn` handles only `failed`). `run_agent` reads `result.final_response or ""`, so the node reports `success` with empty output. Without an exception, the `interrupted_by_system` branch in `_execute_with_retries` never runs.
 
-- [ ] **Крок 1: Написати падаючий тест**
+- [ ] **Step 1: Write a failing test**
 
-Додати в кінець `tests/test_core.py`:
+Append the following to `tests/test_core.py`.
 
 ```python
 def test_interrupted_turn_raises_instead_of_returning_empty_text() -> None:
-    """Перерваний хід не має тихо ставати успішним результатом ноди."""
+    """An interrupted turn must never silently count as a successful node result."""
 
     class FakeStatus:
         value = "interrupted"
@@ -285,38 +285,38 @@ def test_completed_turn_returns_agent_run() -> None:
 
     class FakeResult:
         status = FakeStatus()
-        final_response = "готово"
+        final_response = "done"
         items: list[Any] = []
 
     run = codex_adapter.agent_run_from_turn(FakeResult(), thread_id="thread-1")
-    assert run.text == "готово"
+    assert run.text == "done"
     assert run.thread_id == "thread-1"
 ```
 
-- [ ] **Крок 2: Запустити тест і переконатися, що він падає**
+- [ ] **Step 2: Run the test and confirm it fails**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_core.py::test_interrupted_turn_raises_instead_of_returning_empty_text -q`
-Очікується: FAIL — `AttributeError: module 'flowai.codex_adapter' has no attribute 'TurnInterrupted'`
+Run: `.venv\Scripts\python -m pytest tests/test_core.py::test_interrupted_turn_raises_instead_of_returning_empty_text -q`
+Expected: FAIL — `AttributeError: module 'flowai.codex_adapter' has no attribute 'TurnInterrupted'`
 
-- [ ] **Крок 3: Додати виняток і функцію розбору в `flowai/codex_adapter.py`**
+- [ ] **Step 3: Add an exception and a parsing function in `flowai/codex_adapter.py`**
 
-Після класу `CodexUnavailable` додати:
+Insert the following after the `CodexUnavailable` class.
 
 ```python
 class TurnInterrupted(RuntimeError):
-    """Хід агента обірвано ззовні — результат неповний і не є успіхом."""
+    """An external interruption left this agent turn incomplete."""
 ```
 
-Після `normalize_items` додати:
+Insert this after `normalize_items`.
 
 ```python
 def agent_run_from_turn(result: Any, thread_id: str) -> AgentRun:
-    """Звести TurnResult до AgentRun, не дозволяючи перерваному ходу пройти далі."""
+    """Convert TurnResult to AgentRun and reject interrupted turns."""
     status = getattr(result, "status", None)
     status_value = str(getattr(status, "value", status) or "")
     if status_value == "interrupted":
         raise TurnInterrupted(
-            "Хід агента перервано до завершення — результат неповний"
+            "The agent turn was interrupted before completion. The result is incomplete."
         )
     return AgentRun(
         text=str(getattr(result, "final_response", "") or ""),
@@ -325,9 +325,9 @@ def agent_run_from_turn(result: Any, thread_id: str) -> AgentRun:
     )
 ```
 
-- [ ] **Крок 4: Використати нову функцію у `run_agent`**
+- [ ] **Step 4: Use the new function in `run_agent`**
 
-У `flowai/codex_adapter.py` замінити фінальний блок `run_agent`:
+Locate the final block of `run_agent` in `flowai/codex_adapter.py`.
 
 ```python
         return AgentRun(
@@ -337,25 +337,25 @@ def agent_run_from_turn(result: Any, thread_id: str) -> AgentRun:
         )
 ```
 
-на:
+Replace it with the following section.
 
 ```python
         return agent_run_from_turn(result, str(getattr(thread, "id", "") or ""))
 ```
 
-- [ ] **Крок 5: Запустити тести і переконатися, що вони проходять**
+- [ ] **Step 5: Run the tests and confirm they pass**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_core.py -q`
-Очікується: PASS, усі тести зелені.
+Run: `.venv\Scripts\python -m pytest tests/test_core.py -q`
+All tests should pass.
 
-- [ ] **Крок 6: Прибрати переривання агента при паузі**
+- [ ] **Step 6: Keep the active agent turn running during a pause**
 
-У `flowai/engine.py` метод `pause` наразі вбиває активний хід. Замінити його тіло на:
+In `flowai/engine.py` the `pause` method currently terminates the active turn. Replace its body.
 
 ```python
-    def pause(self, reason: str = "Систему призупинено") -> None:
-        """Пауза між нодами. Активний хід агента навмисно НЕ переривається:
-        процес Codex засинає разом із ПК і після пробудження продовжує хід."""
+    def pause(self, reason: str = "Run paused") -> None:
+        """Pause between nodes and leave the active agent turn alone.
+        Codex sleeps with the PC and resumes the turn when the PC wakes."""
         if self._stop.is_set() or not self._resume_event.is_set():
             return
         with self._control_lock:
@@ -364,34 +364,34 @@ def agent_run_from_turn(result: Any, thread_id: str) -> AgentRun:
         self._emit("run_paused", message=reason)
 ```
 
-Метод `cancel` лишається без змін — там переривання доречне.
+Keep `cancel` unchanged. Cancellation should interrupt the active turn.
 
-- [ ] **Крок 7: Ловити `TurnInterrupted` як системне переривання**
+- [ ] **Step 7: Handle `TurnInterrupted` as a system interruption**
 
-У `flowai/engine.py` імпорт зверху змінити на:
+Update the import at the top of `flowai/engine.py`.
 
 ```python
 from .codex_adapter import CodexAdapter, TurnInterrupted
 ```
 
-У `_execute_with_retries` перед загальним `except Exception as exc:` додати окремий обробник:
+In `_execute_with_retries`, add a specific handler before `except Exception as exc:`.
 
 ```python
             except TurnInterrupted:
                 if self._stop.is_set():
-                    raise RunCancelled("Flow зупинено")
+                    raise RunCancelled("Flow stopped")
                 self._wait_until_resumed()
                 self._emit(
                     "node_retry",
                     node=node,
-                    message="Хід агента обірвався — повторюємо в тому ж треді",
+                    message="Agent turn interrupted. Retrying in the same thread.",
                 )
                 continue
 ```
 
-- [ ] **Крок 8: Блокування екрана більше не паузить Flow**
+- [ ] **Step 8: Let the Flow run while the screen is locked**
 
-У `flowai/ui/main_window.py` у `nativeEvent` видалити гілку `WM_WTSSESSION_CHANGE`, лишивши тільки живлення:
+In `flowai/ui/main_window.py`, remove the `WM_WTSSESSION_CHANGE` branch from `nativeEvent`. Keep only power events.
 
 ```python
     def nativeEvent(self, event_type: Any, message: Any) -> tuple[bool, int]:
@@ -408,11 +408,11 @@ from .codex_adapter import CodexAdapter, TurnInterrupted
         return super().nativeEvent(event_type, message)
 ```
 
-Реєстрацію `WTSRegisterSessionNotification` у `showEvent` та її скасування у `closeEvent` видалити разом із полем `_wts_notifications_registered` — вони більше ні на що не впливають. Текст паузи у `_set_system_pause_reason` змінити на `"ПК переходить у сон — Flow продовжиться після пробудження"`, а текст відновлення — на `"ПК прокинувся — виконання Flow триває"`.
+Remove the `WTSRegisterSessionNotification` registration in `showEvent`, its cleanup in `closeEvent` and the unused `_wts_notifications_registered` field. In `_set_system_pause_reason` use `"PC going to sleep — Flow will resume on wake"` for pause and `"PC awake — Flow execution continues"` for resume.
 
-- [ ] **Крок 9: Тест на те, що пауза не чіпає активний хід**
+- [ ] **Step 9: Test that pausing preserves the active turn**
 
-Додати в `tests/test_core.py`:
+Add the following to `tests/test_core.py`.
 
 ```python
 def test_pause_does_not_interrupt_active_turn(tmp_path: Path) -> None:
@@ -426,63 +426,63 @@ def test_pause_does_not_interrupt_active_turn(tmp_path: Path) -> None:
             return True
 
     runner._active_codex = FakeCodex()
-    runner.pause("тест")
+    runner.pause("test")
     assert interrupts == []
     assert not runner._resume_event.is_set()
-    runner.resume("тест")
+    runner.resume("test")
     assert runner._resume_event.is_set()
 ```
 
-- [ ] **Крок 10: Прогнати всі тести й лінтер**
+- [ ] **Step 10: Run all tests and the linter**
 
-Виконати: `.venv\Scripts\python -m pytest tests/ -q`
-Очікується: PASS.
-Виконати: `.venv\Scripts\python -m ruff check flowai tests`
-Очікується: `All checks passed!`
+Run: `.venv\Scripts\python -m pytest tests/ -q`
+Expected: PASS.
+Run: `.venv\Scripts\python -m ruff check flowai tests`
+Expected: `All checks passed!`
 
-- [ ] **Крок 11: Оновити документацію**
+- [ ] **Step 11: Update the documentation**
 
-У `README.md` у розділі про виконання Flow додати абзац:
+Add the following paragraph to the section on running a Flow in `README.md`.
 
 ```markdown
-Якщо ПК засинає під час роботи агента, FlowAI більше не перериває його хід:
-процес Codex засинає разом із системою і після пробудження продовжує з того
-самого місця. Пауза діє лише як бар'єр між блоками — нова нода не стартує,
-поки ПК не прокинеться. Блокування екрана на виконання не впливає взагалі.
+When the PC sleeps during an agent turn, FlowAI leaves the turn open.
+The Codex process sleeps with the system and picks up where it left
+off after wake-up. The pause applies between nodes, so the next node
+waits for the PC to wake. Locking the screen has no effect on execution.
 ```
 
-- [ ] **Крок 12: Коміт**
+- [ ] **Step 12: Commit**
 
 ```bash
 git add flowai/codex_adapter.py flowai/engine.py flowai/ui/main_window.py tests/test_core.py README.md
-git commit -m "fix: не переривати хід агента при сні ПК і не ковтати interrupted"
+git commit -m "fix: preserve agent turns across sleep and handle interrupted status"
 ```
 
 ---
 
-# ФАЗА 1 — швидкі відчутні правки (5, 6, 7, 10)
+# PHASE 1 — Quick improvements (5, 6, 7 and 10)
 
-### Задача 2: Правка 5 — темне вікно Files
+### Task 2: Change 5 — Dark theme for the Files dialog
 
-**Файли:**
-- Змінити: `flowai/ui/main_window.py:509-638` (`GeneratedFilesDialog`)
-- Змінити: `flowai/ui/theme.py`
-- Тест: `tests/test_workspaces_ui.py`
+**Files**
+- Modify: `flowai/ui/main_window.py:509-638` (`GeneratedFilesDialog`)
+- Modify: `flowai/ui/theme.py`
+- Test with `tests/test_workspaces_ui.py`.
 
-**Інтерфейси:**
-- Споживає: `WorkspaceSession.generated_file_groups`.
-- Виробляє: нічого нового для інших задач; стиль `QTreeWidget#generatedFilesTree` перевикористають вікна Stats і «Результати».
+**Interfaces**
+- Read `WorkspaceSession.generated_file_groups`.
+- No new dependencies for other tasks. Stats and Results will reuse the `QTreeWidget#generatedFilesTree` style.
 
-**Причина смугастості:** `self.tree.setAlternatingRowColors(True)` у поєднанні з тим, що для дерева не заданий фон у QSS — Qt малює системний світлий колір через рядок.
+**Cause of the stripes.** With `self.tree.setAlternatingRowColors(True)` and no QSS background for the tree, Qt paints every other row with the system light color.
 
-- [ ] **Крок 1: Написати падаючий тест**
+- [ ] **Step 1: Write a failing test**
 
-Додати в `tests/test_workspaces_ui.py`:
+Add the following to `tests/test_workspaces_ui.py`.
 
 ```python
 def test_generated_files_dialog_is_dark_and_not_striped() -> None:
     application()
-    session = WorkspaceSession(display_name="Тест")
+    session = WorkspaceSession(display_name="Test")
     session.generated_file_groups = [
         {
             "node_id": "abc123",
@@ -502,36 +502,36 @@ def test_generated_files_dialog_is_dark_and_not_striped() -> None:
     dialog.deleteLater()
 ```
 
-- [ ] **Крок 2: Запустити тест і переконатися, що він падає**
+- [ ] **Step 2: Run the test and confirm it fails**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_workspaces_ui.py::test_generated_files_dialog_is_dark_and_not_striped -q`
-Очікується: FAIL — `assert True is False`.
+Run: `.venv\Scripts\python -m pytest tests/test_workspaces_ui.py::test_generated_files_dialog_is_dark_and_not_striped -q`
+Expected: FAIL — `assert True is False`.
 
-- [ ] **Крок 3: Прибрати смугастість і перефарбувати вміст**
+- [ ] **Step 3: Remove alternating colors and restyle the rows**
 
-У `GeneratedFilesDialog.__init__` замінити `self.tree.setAlternatingRowColors(True)` на `self.tree.setAlternatingRowColors(False)`.
+In `GeneratedFilesDialog.__init__`, replace `self.tree.setAlternatingRowColors(True)` with `self.tree.setAlternatingRowColors(False)`.
 
-Розділити фарбування на два методи. Замінити `_color_item` на:
+Split the styling into two methods. Replace `_color_item` with the following.
 
 ```python
     @staticmethod
     def _color_item(item: QTreeWidgetItem, color: QColor) -> None:
-        """Заголовок групи — кольором ноди."""
+        """Use the node color for the group heading."""
         item.setForeground(0, color)
         item.setForeground(1, color)
 
     @staticmethod
     def _plain_item(item: QTreeWidgetItem) -> None:
-        """Рядки вмісту — світлий текст на темному тлі."""
+        """Display light text on a dark background for content rows."""
         item.setForeground(0, QColor("#E5E7EB"))
         item.setForeground(1, QColor("#94A3B8"))
 ```
 
-У `_add_section` заголовок секції лишити кольоровим (`self._color_item(section, color)`), а для `placeholder` та кожного `item` викликати `self._plain_item(...)` замість `self._color_item(...)`.
+In `_add_section`, keep the heading color (`self._color_item(section, color)`). Use `self._plain_item(...)` for `placeholder` and each `item` in place of `self._color_item(...)`.
 
-- [ ] **Крок 4: Додати стиль дерева у `flowai/ui/theme.py`**
+- [ ] **Step 4: Style the tree in `flowai/ui/theme.py`**
 
-Перед закриттям рядка `APP_STYLE` додати:
+Add this before the closing delimiter of `APP_STYLE`.
 
 ```css
 QTreeWidget, QTreeView {
@@ -553,45 +553,45 @@ QHeaderView::section {
 }
 ```
 
-- [ ] **Крок 5: Запустити тест і переконатися, що він проходить**
+- [ ] **Step 5: Run the test and confirm it passes**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_workspaces_ui.py -q`
-Очікується: PASS.
+Run: `.venv\Scripts\python -m pytest tests/test_workspaces_ui.py -q`
+Expected: PASS.
 
-- [ ] **Крок 6: Коміт**
+- [ ] **Step 6: Commit**
 
 ```bash
 git add flowai/ui/main_window.py flowai/ui/theme.py tests/test_workspaces_ui.py
-git commit -m "fix: темне вікно Files без смугастих рядків"
+git commit -m "fix: use a consistent dark background in Files"
 ```
 
 ---
 
-### Задача 3: Правка 6 — час кожного завдання і сумарний час у блоці Tasks
+### Task 3: Change 6 — Individual and total task times in the Tasks block
 
-**Файли:**
-- Змінити: `flowai/engine.py:636-726` (`_execute_tasks_manager`)
-- Змінити: `flowai/ui/main_window.py:1602-1613` (обробка `task_states` у `_handle_run_event`)
-- Змінити: `flowai/ui/canvas.py:502-553` (`_paint_tasks`), `766-790` (`set_task_states`)
-- Тест: `tests/test_core.py`, `tests/test_workspaces_ui.py`
+**Files**
+- Modify: `flowai/engine.py:636-726` (`_execute_tasks_manager`)
+- Modify `flowai/ui/main_window.py:1602-1613` to handle `task_states` in `_handle_run_event`.
+- Modify: `flowai/ui/canvas.py:502-553` (`_paint_tasks`), `766-790` (`set_task_states`)
+- Test with `tests/test_core.py` and `tests/test_workspaces_ui.py`.
 
-**Інтерфейси:**
-- Виробляє: у події `tasks_progress` кожен елемент `task_states` отримує поле `seconds: float`; сама подія — поле `total_seconds: float`. `NodeItem.task_states` тепер містить ті самі ключі.
-- Споживає: `RunCheckpoint.task_progress[node_id]` — до нього додається ключ `"times"`.
+**Interfaces**
+- In `tasks_progress`, add `seconds: float` to each entry in `task_states` and `total_seconds: float` to the event itself. Use the same keys in `NodeItem.task_states`.
+- Add a `"times"` key to `RunCheckpoint.task_progress[node_id]`.
 
-**Семантика:** час завдання — від моменту, коли Tasks Manager його активував, до моменту, коли воно стало `completed` або `failed`. Тобто він включає всі проходи Executor→Reviewer→Result для цього завдання. Сумарний час — сума часів завдань, тому очікування вашої відповіді в діалогах у нього не входить.
+**Timing rules.** A task runs from activation by Tasks Manager until it becomes `completed` or `failed`. This covers every Executor → Reviewer → Result pass for that task. Total time is the sum of task times, excluding time spent waiting for answers in dialogs.
 
-- [ ] **Крок 1: Написати падаючий тест**
+- [ ] **Step 1: Write a failing test**
 
-Додати в `tests/test_core.py`:
+Add the following to `tests/test_core.py`.
 
 ```python
 def test_tasks_manager_measures_time_per_task(tmp_path: Path) -> None:
-    workflow = Workflow(name="Черга", workspace=str(tmp_path))
+    workflow = Workflow(name="Queue", workspace=str(tmp_path))
     manager = FlowNode.create("tasks_manager")
     manager.config["tasks"] = [
-        {"id": "t1", "prompt": "Перше", "attachments": []},
-        {"id": "t2", "prompt": "Друге", "attachments": []},
+        {"id": "t1", "prompt": "First", "attachments": []},
+        {"id": "t2", "prompt": "Second", "attachments": []},
     ]
     workflow.nodes = [manager]
     runner = WorkflowRunner(workflow)
@@ -609,14 +609,14 @@ def test_tasks_manager_measures_time_per_task(tmp_path: Path) -> None:
     assert second.data["total_seconds"] >= 0.05
 ```
 
-- [ ] **Крок 2: Запустити тест і переконатися, що він падає**
+- [ ] **Step 2: Run the test and confirm it fails**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_core.py::test_tasks_manager_measures_time_per_task -q`
-Очікується: FAIL — `KeyError: 'seconds'`.
+Run: `.venv\Scripts\python -m pytest tests/test_core.py::test_tasks_manager_measures_time_per_task -q`
+Expected: FAIL — `KeyError: 'seconds'`.
 
-- [ ] **Крок 3: Вести облік часу в `_execute_tasks_manager`**
+- [ ] **Step 3: Track time in `_execute_tasks_manager`**
 
-У `flowai/engine.py` на початку `_execute_tasks_manager` після отримання `progress` додати нормалізацію словника часів:
+At the start of `_execute_tasks_manager` in `flowai/engine.py`, normalize the timing dictionary after reading `progress`.
 
 ```python
         times: dict[str, dict[str, float]] = progress.setdefault("times", {})
@@ -630,14 +630,14 @@ def test_tasks_manager_measures_time_per_task(tmp_path: Path) -> None:
             record["seconds"] = max(0.0, now - float(record.get("started", now)))
 ```
 
-Одразу після рядка, який зараховує активне завдання у `completed`, додати `_close_task(active_id)`. Після обчислення нового `active_id` додати:
+Call `_close_task(active_id)` immediately after adding the active task to `completed`. After calculating the new `active_id`, add the following.
 
 ```python
         if active_id and active_id not in times:
             times[active_id] = {"started": now, "finished": 0.0, "seconds": 0.0}
 ```
 
-У циклі побудови `states` кожен елемент доповнити часом — для активного завдання час рахується «наживо»:
+When building `states`, add a duration to each entry. Compute the active task's duration on the fly.
 
 ```python
             record = times.get(task_id, {})
@@ -655,22 +655,22 @@ def test_tasks_manager_measures_time_per_task(tmp_path: Path) -> None:
             )
 ```
 
-Перед `self._emit("tasks_progress", ...)` порахувати підсумок і додати його в подію та в обидві гілки `data`:
+Before `self._emit("tasks_progress", ...)`, calculate the total for the event and both `data` branches.
 
 ```python
         total_seconds = round(sum(item["seconds"] for item in states), 3)
 ```
 
-У виклик `self._emit("tasks_progress", ...)` додати аргумент `total_seconds=total_seconds`, а в обидва словники `data` — ключ `"total_seconds": total_seconds`.
+Pass `total_seconds=total_seconds` to `self._emit("tasks_progress", ...)` and include `"total_seconds": total_seconds` in both `data` dictionaries.
 
-- [ ] **Крок 4: Запустити тест і переконатися, що він проходить**
+- [ ] **Step 4: Run the test and confirm it passes**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_core.py::test_tasks_manager_measures_time_per_task -q`
-Очікується: PASS.
+Run: `.venv\Scripts\python -m pytest tests/test_core.py::test_tasks_manager_measures_time_per_task -q`
+Expected: PASS.
 
-- [ ] **Крок 5: Прокинути час у сесію UI**
+- [ ] **Step 5: Pass timing data to the UI session**
 
-У `flowai/ui/main_window.py` у `_handle_run_event` у блоці нормалізації `task_states` додати поле часу:
+In `flowai/ui/main_window.py`, add the duration when `_handle_run_event` normalizes `task_states`.
 
 ```python
             clean_states = [
@@ -685,7 +685,7 @@ def test_tasks_manager_measures_time_per_task(tmp_path: Path) -> None:
             ]
 ```
 
-У гілці `elif event_type == "tasks_progress":` дописати сумарний час у рядок журналу:
+In the `elif event_type == "tasks_progress":` branch, include the total time in the log.
 
 ```python
         elif event_type == "tasks_progress":
@@ -694,16 +694,16 @@ def test_tasks_manager_measures_time_per_task(tmp_path: Path) -> None:
                 session,
                 f"{prefix}: {message} "
                 f"({event.get('completed_count', 0)}/{event.get('task_count', 0)}"
-                f" · сумарно {total:.1f} с)",
+                f" · total {total:.1f} s)",
                 color=color,
             )
 ```
 
-- [ ] **Крок 6: Показати час у блоці на канвасі**
+- [ ] **Step 6: Display durations on the canvas**
 
-У `flowai/ui/canvas.py` у `_configured_task_states` додати `"seconds": 0.0` у словник, який будується з конфігу, а в `set_task_states` — зберігати поле `seconds` при злитті станів.
+In `flowai/ui/canvas.py`, add `"seconds": 0.0` to the dictionary that `_configured_task_states` builds from the configuration. Preserve `seconds` when `set_task_states` merges states.
 
-У `_paint_tasks` після відмальовки заголовка завдання додати час праворуч:
+In `_paint_tasks`, draw the duration on the right after drawing the task title.
 
 ```python
             seconds = float(task.get("seconds", 0.0) or 0.0)
@@ -716,9 +716,9 @@ def test_tasks_manager_measures_time_per_task(tmp_path: Path) -> None:
                 )
 ```
 
-а сам заголовок обрізати вужче: у виклику `metrics.elidedText(...)` замінити ширину `round(self.node_width - 48)` на `round(self.node_width - 116)`.
+Shorten the title to make room. In `metrics.elidedText(...)`, change the width from `round(self.node_width - 48)` to `round(self.node_width - 116)`.
 
-У футері замінити виведення `self._time_lines()[-1]` на сумарний час завдань:
+Display the total task time in place of `self._time_lines()[-1]` in the footer.
 
 ```python
         total = sum(float(task.get("seconds", 0.0) or 0.0) for task in self.task_states)
@@ -730,57 +730,57 @@ def test_tasks_manager_measures_time_per_task(tmp_path: Path) -> None:
         )
 ```
 
-- [ ] **Крок 7: Тест канваса**
+- [ ] **Step 7: Test the canvas**
 
-Додати в `tests/test_workspaces_ui.py`:
+Add the following to `tests/test_workspaces_ui.py`.
 
 ```python
 def test_tasks_node_keeps_seconds_in_states() -> None:
     application()
     scene = FlowScene()
-    workflow = Workflow(name="Черга")
+    workflow = Workflow(name="Queue")
     manager = FlowNode.create("tasks_manager")
-    manager.config["tasks"] = [{"id": "t1", "prompt": "Перше", "attachments": []}]
+    manager.config["tasks"] = [{"id": "t1", "prompt": "First", "attachments": []}]
     workflow.nodes = [manager]
     scene.set_workflow(workflow)
     scene.set_task_states(
         manager.id,
-        [{"id": "t1", "title": "Перше", "status": "completed", "seconds": 12.5}],
+        [{"id": "t1", "title": "First", "status": "completed", "seconds": 12.5}],
     )
     item = scene.node_items[manager.id]
     assert item.task_states[0]["seconds"] == 12.5
 ```
 
-- [ ] **Крок 8: Прогнати тести й лінтер**
+- [ ] **Step 8: Run the tests and linter**
 
-Виконати: `.venv\Scripts\python -m pytest tests/ -q`
-Очікується: PASS.
-Виконати: `.venv\Scripts\python -m ruff check flowai tests`
-Очікується: `All checks passed!`
+Run: `.venv\Scripts\python -m pytest tests/ -q`
+Expected: PASS.
+Run: `.venv\Scripts\python -m ruff check flowai tests`
+Expected: `All checks passed!`
 
-- [ ] **Крок 9: Коміт**
+- [ ] **Step 9: Commit**
 
 ```bash
 git add flowai/engine.py flowai/ui/main_window.py flowai/ui/canvas.py tests/
-git commit -m "feat: облік часу кожного завдання і сумарного часу в блоці Tasks"
+git commit -m "feat: track individual and total durations in the Tasks block"
 ```
 
 ---
 
-### Задача 4: Правка 7 — збір токенів і контексту в рушії
+### Task 4: Change 7 — Collect token usage and context size in the engine
 
-**Файли:**
-- Змінити: `flowai/codex_adapter.py` (`AgentRun`, `agent_run_from_turn`, `_fake_run`)
-- Змінити: `flowai/engine.py` (`_execute_agent` — покласти `usage` у `result.data`)
-- Тест: `tests/test_core.py`
+**Files**
+- Modify: `flowai/codex_adapter.py` (`AgentRun`, `agent_run_from_turn`, `_fake_run`)
+- Modify `flowai/engine.py` so `_execute_agent` adds `usage` to `result.data`.
+- Test with `tests/test_core.py`.
 
-**Інтерфейси:**
-- Виробляє: `AgentRun.usage: dict[str, int]` із ключами `input_tokens`, `cached_input_tokens`, `output_tokens`, `reasoning_output_tokens`, `total_tokens`; `AgentRun.context_window: int` (0, якщо невідомо). У `NodeResult.data` з'являється ключ `"usage"` із тими самими полями плюс `"context_window"`.
-- Споживає: `TurnResult.usage` (`ThreadTokenUsage`), який SDK уже повертає з `turn.run()` — стрим для цього не потрібен.
+**Interfaces**
+- Add `AgentRun.usage: dict[str, int]` with the keys `input_tokens`, `cached_input_tokens`, `output_tokens`, `reasoning_output_tokens` and `total_tokens`. Set `AgentRun.context_window: int` to 0 when unknown. Add `"usage"` to `NodeResult.data` with the same fields plus `"context_window"`.
+- The SDK already provides `TurnResult.usage` (`ThreadTokenUsage`) through `turn.run()`, so streaming is optional.
 
-- [ ] **Крок 1: Написати падаючий тест**
+- [ ] **Step 1: Write a failing test**
 
-Додати в `tests/test_core.py`:
+Add the following to `tests/test_core.py`.
 
 ```python
 def test_agent_run_collects_token_usage() -> None:
@@ -800,7 +800,7 @@ def test_agent_run_collects_token_usage() -> None:
 
     class FakeResult:
         status = FakeStatus()
-        final_response = "готово"
+        final_response = "done"
         items: list[Any] = []
         usage = FakeUsage()
 
@@ -810,19 +810,19 @@ def test_agent_run_collects_token_usage() -> None:
     assert run.context_window == 400000
 ```
 
-- [ ] **Крок 2: Запустити тест і переконатися, що він падає**
+- [ ] **Step 2: Run the test and confirm it fails**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_core.py::test_agent_run_collects_token_usage -q`
-Очікується: FAIL — `AttributeError: 'AgentRun' object has no attribute 'usage'`.
+Run: `.venv\Scripts\python -m pytest tests/test_core.py::test_agent_run_collects_token_usage -q`
+Expected: FAIL — `AttributeError: 'AgentRun' object has no attribute 'usage'`.
 
-- [ ] **Крок 3: Розширити `AgentRun` і розбір ходу**
+- [ ] **Step 3: Extend `AgentRun` and parse turn details**
 
-У `flowai/codex_adapter.py` додати поля в датаклас:
+Add fields to the data class in `flowai/codex_adapter.py`.
 
 ```python
 @dataclass(slots=True)
 class AgentRun:
-    """Результат одного ходу агента разом із його реальними кроками."""
+    """Result of a single agent turn with the steps it actually took."""
 
     text: str
     items: list[dict[str, Any]] = field(default_factory=list)
@@ -831,7 +831,7 @@ class AgentRun:
     context_window: int = 0
 ```
 
-Додати функцію розбору перед `agent_run_from_turn`:
+Insert a parser before `agent_run_from_turn`.
 
 ```python
 USAGE_FIELDS = (
@@ -844,7 +844,7 @@ USAGE_FIELDS = (
 
 
 def usage_from_turn(result: Any) -> tuple[dict[str, int], int]:
-    """Витягти токени останнього ходу та розмір контекстного вікна."""
+    """Extract last-turn token usage and the context window size."""
     usage = getattr(result, "usage", None)
     if usage is None:
         return {}, 0
@@ -863,7 +863,7 @@ def usage_from_turn(result: Any) -> tuple[dict[str, int], int]:
     return values, window
 ```
 
-У `agent_run_from_turn` після перевірки статусу:
+In `agent_run_from_turn`, add this after checking the status.
 
 ```python
     values, window = usage_from_turn(result)
@@ -876,12 +876,12 @@ def usage_from_turn(result: Any) -> tuple[dict[str, int], int]:
     )
 ```
 
-У `_fake_run` додати правдоподібні значення, щоб UI-тести мали з чим працювати:
+Provide realistic values in `_fake_run` for UI tests.
 
 ```python
         return AgentRun(
             text=text,
-            items=[{"kind": "fake", "summary": "Тестовий крок", "detail": {}}],
+            items=[{"kind": "fake", "summary": "Test step", "detail": {}}],
             thread_id=thread_id,
             usage={
                 "input_tokens": len(prompt),
@@ -894,20 +894,20 @@ def usage_from_turn(result: Any) -> tuple[dict[str, int], int]:
         )
 ```
 
-- [ ] **Крок 4: Покласти токени в результат ноди**
+- [ ] **Step 4: Include tokens in the node result**
 
-У `flowai/engine.py` у `_execute_agent` знайти місце, де формується `NodeResult` для агентської ноди, і додати в `data` перед поверненням:
+In `flowai/engine.py`, locate the agent `NodeResult` in `_execute_agent` and add this to `data` before returning.
 
 ```python
         if run.usage:
             data["usage"] = {**run.usage, "context_window": run.context_window}
 ```
 
-(тут `data` — словник, який уже збирається для результату ноди; якщо в поточній реалізації результат агента будується з `text`/`data` в кількох гілках, додати цей блок у кожній гілці перед `return`.)
+Here `data` is the dictionary being built for the node result. If several branches build the result from `text` and `data`, add this block before each `return`.
 
-- [ ] **Крок 5: Тест наскрізного проходження токенів**
+- [ ] **Step 5: Test token reporting from end to end**
 
-Додати в `tests/test_core.py`:
+Add the following to `tests/test_core.py`.
 
 ```python
 def test_node_result_carries_usage(tmp_path: Path) -> None:
@@ -919,39 +919,39 @@ def test_node_result_carries_usage(tmp_path: Path) -> None:
     assert executor_output["data"]["usage"]["context_window"] == 400000
 ```
 
-- [ ] **Крок 6: Запустити тести**
+- [ ] **Step 6: Run the tests**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_core.py -q`
-Очікується: PASS.
+Run: `.venv\Scripts\python -m pytest tests/test_core.py -q`
+Expected: PASS.
 
-- [ ] **Крок 7: Коміт**
+- [ ] **Step 7: Commit**
 
 ```bash
 git add flowai/codex_adapter.py flowai/engine.py tests/test_core.py
-git commit -m "feat: збір токенів і розміру контексту з кожного ходу агента"
+git commit -m "feat: collect tokens and context window size for each agent turn"
 ```
 
 ---
 
-### Задача 5: Правка 7 — агрегація статистики (чистий модуль)
+### Task 5: Change 7 — Aggregate statistics in a standalone module
 
-**Файли:**
-- Створити: `flowai/run_stats.py`
-- Створити: `flowai/run_history.py`
-- Тест: `tests/test_run_stats.py`
+**Files**
+- Create: `flowai/run_stats.py`
+- Create: `flowai/run_history.py`
+- Test with `tests/test_run_stats.py`.
 
-**Інтерфейси:**
-- Виробляє:
-  - `NodeStat` — датаклас із полями `node_id: str`, `title: str`, `kind: str`, `color: str`, `runs: int`, `attempts: list[float]`, `total_seconds: float`, `average_seconds: float`, `total_tokens: int`, `reasoning_tokens: int`, `context_percent: float`, `failures: int`.
-  - `RunStats` — датаклас із полями `nodes: list[NodeStat]`, `total_seconds: float`, `tasks_total_seconds: float`, `run_count: int`.
-  - `collect_stats(events: list[dict], colors: dict[str, str]) -> RunStats` — агрегує події одного запуску.
-  - `merge_stats(items: list[RunStats]) -> RunStats` — зводить кілька запусків в один звіт.
-  - `flowai/run_history.py::load_runs(directory: Path) -> list[list[dict]]` — читає `*/flowai-run.json` і повертає списки подій, найновіші першими.
-- Споживає: події `node_finished`, `node_failed`, `work_review_finished`, `tasks_progress` — усі вже емітяться рушієм.
+**Interfaces**
+- This task provides the following interfaces.
+  - `NodeStat` is a data class with fields `node_id: str`, `title: str`, `kind: str`, `color: str`, `runs: int`, `attempts: list[float]`, `total_seconds: float`, `average_seconds: float`, `total_tokens: int`, `reasoning_tokens: int`, `context_percent: float` and `failures: int`.
+  - `RunStats` is a data class with fields `nodes: list[NodeStat]`, `total_seconds: float`, `tasks_total_seconds: float` and `run_count: int`.
+  - `collect_stats(events: list[dict], colors: dict[str, str]) -> RunStats` aggregates events from one run.
+  - `merge_stats(items: list[RunStats]) -> RunStats` combines multiple runs into a single report.
+  - `flowai/run_history.py::load_runs(directory: Path) -> list[list[dict]]` reads `*/flowai-run.json` and returns event lists, most recent first.
+- Use the existing engine events `node_finished`, `node_failed`, `work_review_finished` and `tasks_progress`.
 
-- [ ] **Крок 1: Написати падаючий тест**
+- [ ] **Step 1: Write a failing test**
 
-Створити `tests/test_run_stats.py`:
+Create `tests/test_run_stats.py` with the following tests.
 
 ```python
 from __future__ import annotations
@@ -1000,8 +1000,8 @@ def test_collect_stats_aggregates_attempts() -> None:
 
 
 def test_merge_stats_sums_runs() -> None:
-    first = collect_stats([_finished("n1", "Виконавець", 2.0, 100)], {})
-    second = collect_stats([_finished("n1", "Виконавець", 4.0, 100)], {})
+    first = collect_stats([_finished("n1", "Executor", 2.0, 100)], {})
+    second = collect_stats([_finished("n1", "Executor", 4.0, 100)], {})
     merged = merge_stats([first, second])
     node = merged.nodes[0]
     assert node.runs == 2
@@ -1021,12 +1021,12 @@ def test_load_runs_reads_newest_first(tmp_path: Path) -> None:
     assert len(runs) == 2
 ```
 
-- [ ] **Крок 2: Запустити тест і переконатися, що він падає**
+- [ ] **Step 2: Run the test and confirm it fails**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_run_stats.py -q`
-Очікується: FAIL — `ModuleNotFoundError: No module named 'flowai.run_stats'`.
+Run: `.venv\Scripts\python -m pytest tests/test_run_stats.py -q`
+Expected: FAIL — `ModuleNotFoundError: No module named 'flowai.run_stats'`.
 
-- [ ] **Крок 3: Створити `flowai/run_stats.py`**
+- [ ] **Step 3: Create `flowai/run_stats.py`**
 
 ```python
 from __future__ import annotations
@@ -1083,7 +1083,7 @@ def _stat_for(bucket: dict[str, NodeStat], node_id: str) -> NodeStat:
 def collect_stats(
     events: list[dict[str, Any]], colors: dict[str, str] | None = None
 ) -> RunStats:
-    """Звести події одного запуску в статистику по блоках."""
+    """Summarize a single run's events by node."""
     palette = colors or {}
     bucket: dict[str, NodeStat] = {}
     tasks_total = 0.0
@@ -1134,7 +1134,7 @@ def collect_stats(
 
 
 def merge_stats(items: list[RunStats]) -> RunStats:
-    """Скласти кілька запусків в один звіт."""
+    """Combine several runs into one report."""
     bucket: dict[str, NodeStat] = {}
     for stats in items:
         for node in stats.nodes:
@@ -1160,7 +1160,7 @@ def merge_stats(items: list[RunStats]) -> RunStats:
     )
 ```
 
-- [ ] **Крок 4: Створити `flowai/run_history.py`**
+- [ ] **Step 4: Create `flowai/run_history.py`**
 
 ```python
 from __future__ import annotations
@@ -1176,7 +1176,7 @@ MAX_RUNS = 50
 
 
 def load_runs(directory: Path, limit: int = MAX_RUNS) -> list[list[dict[str, Any]]]:
-    """Прочитати збережені запуски, найновіші першими."""
+    """Read saved runs, newest first."""
     if not directory.is_dir():
         return []
     files = sorted(
@@ -1189,7 +1189,7 @@ def load_runs(directory: Path, limit: int = MAX_RUNS) -> list[list[dict[str, Any
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            LOGGER.warning("Не вдалося прочитати журнал запуску %s", path)
+            LOGGER.warning("Could not read run log %s", path)
             continue
         events = payload.get("events")
         if isinstance(events, list):
@@ -1197,40 +1197,40 @@ def load_runs(directory: Path, limit: int = MAX_RUNS) -> list[list[dict[str, Any
     return runs
 ```
 
-- [ ] **Крок 5: Запустити тести**
+- [ ] **Step 5: Run the tests**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_run_stats.py -q`
-Очікується: PASS, три тести.
+Run: `.venv\Scripts\python -m pytest tests/test_run_stats.py -q`
+All three tests should pass.
 
-- [ ] **Крок 6: Коміт**
+- [ ] **Step 6: Commit**
 
 ```bash
 git add flowai/run_stats.py flowai/run_history.py tests/test_run_stats.py
-git commit -m "feat: модуль агрегації статистики запусків"
+git commit -m "feat: aggregate statistics across workflow runs"
 ```
 
 ---
 
-### Задача 6: Правка 7 — вікно Stats і кнопка на панелі
+### Task 6: Change 7 — Stats dialog and toolbar button
 
-**Файли:**
-- Створити: `flowai/ui/stats_dialog.py`
-- Змінити: `flowai/ui/main_window.py:925-983` (`_build_toolbar`), `flowai/ui/main_window.py:2511-2528` (`_update_workspace_actions`)
-- Змінити: `flowai/ui/theme.py` (стиль кнопки `statsButton`)
-- Тест: `tests/test_workspaces_ui.py`
+**Files**
+- Create: `flowai/ui/stats_dialog.py`
+- Modify: `flowai/ui/main_window.py:925-983` (`_build_toolbar`), `flowai/ui/main_window.py:2511-2528` (`_update_workspace_actions`)
+- Modify `flowai/ui/theme.py` to style `statsButton`.
+- Test with `tests/test_workspaces_ui.py`.
 
-**Інтерфейси:**
-- Споживає: `collect_stats`, `merge_stats`, `load_runs`, `WorkspaceSession.run_events`, `NODE_COLORS`.
-- Виробляє: `StatsDialog(session: WorkspaceSession, parent: QWidget | None)` із публічними атрибутами `tree: QTreeWidget`, `scope: QComboBox`, методом `refresh() -> None`. `MainWindow.show_run_stats() -> None` і `MainWindow.stats_action: QAction`.
+**Interfaces**
+- Use `collect_stats`, `merge_stats`, `load_runs`, `WorkspaceSession.run_events` and `NODE_COLORS`.
+- Provide `StatsDialog(session: WorkspaceSession, parent: QWidget | None)` with public attributes `tree: QTreeWidget` and `scope: QComboBox` and method `refresh() -> None`. Add `MainWindow.show_run_stats() -> None` and `MainWindow.stats_action: QAction`.
 
-- [ ] **Крок 1: Написати падаючий тест**
+- [ ] **Step 1: Write a failing test**
 
-Додати в `tests/test_workspaces_ui.py`:
+Add the following to `tests/test_workspaces_ui.py`.
 
 ```python
 def test_stats_dialog_lists_nodes_with_time_and_tokens() -> None:
     application()
-    session = WorkspaceSession(display_name="Тест")
+    session = WorkspaceSession(display_name="Test")
     session.run_events = [
         {
             "type": "node_finished",
@@ -1251,14 +1251,14 @@ def test_stats_dialog_lists_nodes_with_time_and_tokens() -> None:
     dialog.deleteLater()
 ```
 
-Додати `StatsDialog` до імпорту з `flowai.ui.stats_dialog` угорі тесту.
+Import `StatsDialog` from `flowai.ui.stats_dialog` at the top of the test file.
 
-- [ ] **Крок 2: Запустити тест і переконатися, що він падає**
+- [ ] **Step 2: Run the test and confirm it fails**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_workspaces_ui.py::test_stats_dialog_lists_nodes_with_time_and_tokens -q`
-Очікується: FAIL — `ModuleNotFoundError: No module named 'flowai.ui.stats_dialog'`.
+Run: `.venv\Scripts\python -m pytest tests/test_workspaces_ui.py::test_stats_dialog_lists_nodes_with_time_and_tokens -q`
+Expected: FAIL — `ModuleNotFoundError: No module named 'flowai.ui.stats_dialog'`.
 
-- [ ] **Крок 3: Створити `flowai/ui/stats_dialog.py`**
+- [ ] **Step 3: Create `flowai/ui/stats_dialog.py`**
 
 ```python
 from __future__ import annotations
@@ -1284,18 +1284,18 @@ from ..run_stats import NodeStat, RunStats, collect_stats, merge_stats
 from ..workspaces import WorkspaceSession
 
 HEADERS = [
-    "Блок",
-    "Запусків",
-    "Сумарно",
-    "У середньому",
-    "Токени",
-    "% контексту",
+    "Node",
+    "Runs",
+    "Total",
+    "Average",
+    "Tokens",
+    "Context %",
 ]
 
 
 def format_seconds(seconds: float) -> str:
     if seconds < 60:
-        return f"{seconds:.1f} с"
+        return f"{seconds:.1f} s"
     minutes, remainder = divmod(seconds, 60)
     if minutes < 60:
         return f"{int(minutes):02d}:{remainder:04.1f}"
@@ -1304,7 +1304,7 @@ def format_seconds(seconds: float) -> str:
 
 
 class StatsDialog(QDialog):
-    """Скільки разів працював кожен блок і скільки це коштувало часу й токенів."""
+    """Show run counts, time and token usage for each block."""
 
     def __init__(
         self, session: WorkspaceSession, parent: QWidget | None = None
@@ -1317,10 +1317,10 @@ class StatsDialog(QDialog):
         layout = QVBoxLayout(self)
         controls = QHBoxLayout()
         self.scope = QComboBox()
-        self.scope.addItem("Цей запуск", "current")
-        self.scope.addItem("Усі запуски цього Flow", "history")
+        self.scope.addItem("This run", "current")
+        self.scope.addItem("All runs for this Flow", "history")
         self.scope.currentIndexChanged.connect(self.refresh)
-        controls.addWidget(QLabel("Обсяг:"))
+        controls.addWidget(QLabel("Scope:"))
         controls.addWidget(self.scope)
         controls.addStretch()
         layout.addLayout(controls)
@@ -1366,18 +1366,18 @@ class StatsDialog(QDialog):
         stats = self._stats()
         self.tree.clear()
         if not stats.nodes:
-            empty = QTreeWidgetItem(["Даних про запуски ще немає", "", "", "", "", ""])
+            empty = QTreeWidgetItem(["No run data yet", "", "", "", "", ""])
             empty.setForeground(0, QColor("#94A3B8"))
             self.tree.addTopLevelItem(empty)
             self.summary.setText("")
             return
         for node in stats.nodes:
             self.tree.addTopLevelItem(self._node_item(node))
-        parts = [f"Сумарний час блоків: {format_seconds(stats.total_seconds)}"]
+        parts = [f"Total node time: {format_seconds(stats.total_seconds)}"]
         if stats.tasks_total_seconds:
-            parts.append(f"час завдань: {format_seconds(stats.tasks_total_seconds)}")
+            parts.append(f"task time: {format_seconds(stats.tasks_total_seconds)}")
         if stats.run_count > 1:
-            parts.append(f"запусків у вибірці: {stats.run_count}")
+            parts.append(f"runs included: {stats.run_count}")
         self.summary.setText(" · ".join(parts))
 
     def _node_item(self, node: NodeStat) -> QTreeWidgetItem:
@@ -1399,10 +1399,10 @@ class StatsDialog(QDialog):
         for column in range(1, len(HEADERS)):
             heading.setForeground(column, QColor("#E5E7EB"))
         if node.failures:
-            heading.setToolTip(0, f"Помилок: {node.failures}")
+            heading.setToolTip(0, f"Errors: {node.failures}")
         for index, seconds in enumerate(node.attempts, start=1):
             attempt = QTreeWidgetItem(
-                [f"Спроба {index}", "", format_seconds(seconds), "", "", ""]
+                [f"Attempt {index}", "", format_seconds(seconds), "", "", ""]
             )
             attempt.setForeground(0, QColor("#E5E7EB"))
             attempt.setForeground(2, QColor("#94A3B8"))
@@ -1411,11 +1411,11 @@ class StatsDialog(QDialog):
         return heading
 ```
 
-- [ ] **Крок 4: Додати кнопку Stats на панель**
+- [ ] **Step 4: Add a Stats button to the toolbar**
 
-У `flowai/ui/main_window.py` імпортувати вікно: `from .stats_dialog import StatsDialog`.
+In `flowai/ui/main_window.py`, import the dialog with `from .stats_dialog import StatsDialog`.
 
-У `_build_toolbar` після блока з `files_action` додати:
+In `_build_toolbar`, add the following after the `files_action` block.
 
 ```python
         self.stats_action = QAction("Stats", self)
@@ -1427,7 +1427,7 @@ class StatsDialog(QDialog):
             self.stats_button.setObjectName("statsButton")
 ```
 
-Додати метод поруч із `show_generated_files`:
+Add a method next to `show_generated_files`.
 
 ```python
     def show_run_stats(self) -> None:
@@ -1438,11 +1438,11 @@ class StatsDialog(QDialog):
         dialog.exec()
 ```
 
-У `_update_workspace_actions` увімкнення `files_action` супроводити тим самим для `stats_action` — обидві кнопки активні, коли в сесії є події запуску.
+In `_update_workspace_actions`, enable `stats_action` alongside `files_action` when the session has run events.
 
-- [ ] **Крок 5: Стиль кнопки**
+- [ ] **Step 5: Style the button**
 
-У `flowai/ui/theme.py` після блока `QToolButton#filesButton` додати:
+In `flowai/ui/theme.py`, add the following after the `QToolButton#filesButton` block.
 
 ```css
 QToolButton#statsButton {
@@ -1459,52 +1459,52 @@ QToolButton#statsButton:disabled {
 }
 ```
 
-- [ ] **Крок 6: Запустити тести**
+- [ ] **Step 6: Run the tests**
 
-Виконати: `.venv\Scripts\python -m pytest tests/ -q`
-Очікується: PASS.
+Run: `.venv\Scripts\python -m pytest tests/ -q`
+Expected: PASS.
 
-- [ ] **Крок 7: Документація**
+- [ ] **Step 7: Documentation**
 
-У `README.md` після абзацу про кнопку **Files** додати:
+In `README.md`, add the following after the paragraph about **Files**.
 
 ```markdown
-Кнопка **Stats** поруч показує, скільки разів працював кожен блок, скільки
-зайняла кожна спроба, сумарний і середній час, витрачені токени та наскільки
-блок заповнив контекстне вікно моделі. Перемикач угорі показує або поточний
-запуск, або зведення по всіх збережених запусках цього Flow.
+The adjacent **Stats** button shows how often each block ran, how long
+each attempt took, the total and average times, token usage and the
+percentage of the model's context window used. Use the selector at the
+top to switch between the current run and all saved runs for this Flow.
 ```
 
-- [ ] **Крок 8: Коміт**
+- [ ] **Step 8: Commit**
 
 ```bash
 git add flowai/ui/stats_dialog.py flowai/ui/main_window.py flowai/ui/theme.py tests/test_workspaces_ui.py README.md
-git commit -m "feat: вікно Stats із часом, токенами та історією запусків"
+git commit -m "feat: show durations, token usage and run history in Stats"
 ```
 
 ---
 
-### Задача 7: Правка 10 — вікно «Результати» при поверненні до завершеного Flow
+### Task 7: Change 10 — Open Results on return to a completed Flow
 
-**Файли:**
-- Створити: `flowai/ui/results_dialog.py`
-- Змінити: `flowai/ui/main_window.py:1922-1987` (`select_workspace`)
-- Тест: `tests/test_workspaces_ui.py`
+**Files**
+- Create: `flowai/ui/results_dialog.py`
+- Modify: `flowai/ui/main_window.py:1922-1987` (`select_workspace`)
+- Test with `tests/test_workspaces_ui.py`.
 
-**Інтерфейси:**
-- Споживає: `WorkspaceSession.unread_result` (уже виставляється в `_run_completed`, коли Flow завершився не у вибраному середовищі), `WorkspaceSession.generated_file_groups`, `WorkspaceSession.checkpoint`, `WorkspaceSession.task_states`.
-- Виробляє: `ResultsDialog(session, parent)` із атрибутом `files: QTreeWidget` і методом `result_paths() -> list[str]`; `MainWindow.show_run_results() -> None`.
+**Interfaces**
+- Use `WorkspaceSession.unread_result` (set by `_run_completed` when a Flow finishes in a background workspace), `WorkspaceSession.generated_file_groups`, `WorkspaceSession.checkpoint` and `WorkspaceSession.task_states`.
+- Provide `ResultsDialog(session, parent)` with attribute `files: QTreeWidget` and method `result_paths() -> list[str]`. Add `MainWindow.show_run_results() -> None`.
 
-**Логіка показу:** у `select_workspace` прапорець `session.unread_result` зараз просто скидається в `False`. Треба запам'ятати його значення до скидання і, якщо він був `True` і `run_state` у `{"completed", "completed_with_failures", "failed"}`, показати вікно через `QTimer.singleShot(0, ...)` — інакше воно з'явиться раніше, ніж канвас перемалюється.
+**When to display results.** In `select_workspace`, save `session.unread_result` before clearing it to `False`. If it was `True` and `run_state` is in `{"completed", "completed_with_failures", "failed"}`, use `QTimer.singleShot(0, ...)` to open the dialog after the canvas repaints.
 
-- [ ] **Крок 1: Написати падаючий тест**
+- [ ] **Step 1: Write a failing test**
 
-Додати в `tests/test_workspaces_ui.py`:
+Add the following to `tests/test_workspaces_ui.py`.
 
 ```python
 def test_results_dialog_shows_final_files_only() -> None:
     application()
-    session = WorkspaceSession(display_name="Тест")
+    session = WorkspaceSession(display_name="Test")
     session.generated_file_groups = [
         {
             "node_id": "n1",
@@ -1520,12 +1520,12 @@ def test_results_dialog_shows_final_files_only() -> None:
     dialog.deleteLater()
 ```
 
-- [ ] **Крок 2: Запустити тест і переконатися, що він падає**
+- [ ] **Step 2: Run the test and confirm it fails**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_workspaces_ui.py::test_results_dialog_shows_final_files_only -q`
-Очікується: FAIL — `ModuleNotFoundError: No module named 'flowai.ui.results_dialog'`.
+Run: `.venv\Scripts\python -m pytest tests/test_workspaces_ui.py::test_results_dialog_shows_final_files_only -q`
+Expected: FAIL — `ModuleNotFoundError: No module named 'flowai.ui.results_dialog'`.
 
-- [ ] **Крок 3: Створити `flowai/ui/results_dialog.py`**
+- [ ] **Step 3: Create `flowai/ui/results_dialog.py`**
 
 ```python
 from __future__ import annotations
@@ -1552,14 +1552,14 @@ THUMBNAIL_HEIGHT = 46
 
 
 class ResultsDialog(QDialog):
-    """Підсумок завершеного Flow: що вийшло і де це лежить."""
+    """Summarize a completed Flow and the locations of its outputs."""
 
     def __init__(
         self, session: WorkspaceSession, parent: QWidget | None = None
     ) -> None:
         super().__init__(parent)
         self.session = session
-        self.setWindowTitle(f"Результати — {session.display_name}")
+        self.setWindowTitle(f"Results — {session.display_name}")
         self.setMinimumSize(760, 520)
 
         layout = QVBoxLayout(self)
@@ -1568,7 +1568,7 @@ class ResultsDialog(QDialog):
         self.files = QTreeWidget()
         self.files.setObjectName("generatedFilesTree")
         self.files.setColumnCount(2)
-        self.files.setHeaderLabels(["Файл", "Повний шлях"])
+        self.files.setHeaderLabels(["File", "Full path"])
         self.files.setColumnWidth(0, 300)
         self.files.setAlternatingRowColors(False)
         self.files.setIconSize(self.files.iconSize().expandedTo(
@@ -1577,8 +1577,8 @@ class ResultsDialog(QDialog):
         ))
         layout.addWidget(self.files, 1)
 
-        self.all_files_button = QPushButton("Усі файли запуску")
-        self.stats_button = QPushButton("Статистика")
+        self.all_files_button = QPushButton("All files from this run")
+        self.stats_button = QPushButton("Statistics")
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.addButton(
             self.all_files_button, QDialogButtonBox.ButtonRole.ActionRole
@@ -1597,12 +1597,12 @@ class ResultsDialog(QDialog):
         done = sum(1 for item in tasks if item.get("status") == "completed")
         failed = sum(1 for item in tasks if item.get("status") == "failed")
         seconds = sum(float(item.get("seconds", 0.0) or 0.0) for item in tasks)
-        parts = [f"Flow «{self.session.display_name}» завершено"]
+        parts = [f"Flow “{self.session.display_name}” completed"]
         if tasks:
-            parts.append(f"виконано {done}/{len(tasks)}")
+            parts.append(f"completed {done}/{len(tasks)}")
             if failed:
-                parts.append(f"провалено {failed}")
-            parts.append(f"час завдань {seconds:.1f} с")
+                parts.append(f"failed {failed}")
+            parts.append(f"task time {seconds:.1f} s")
         label = QLabel(" · ".join(parts))
         label.setObjectName("sectionTitle")
         label.setWordWrap(True)
@@ -1621,7 +1621,7 @@ class ResultsDialog(QDialog):
         self.files.clear()
         paths = self.result_paths()
         if not paths:
-            empty = QTreeWidgetItem(["Фінальних файлів немає", ""])
+            empty = QTreeWidgetItem(["No final files", ""])
             empty.setForeground(0, QColor("#94A3B8"))
             self.files.addTopLevelItem(empty)
             return
@@ -1643,18 +1643,18 @@ class ResultsDialog(QDialog):
             self.files.addTopLevelItem(item)
 ```
 
-- [ ] **Крок 4: Підключити вікно до перемикання середовищ**
+- [ ] **Step 4: Open the dialog when switching workspaces**
 
-У `flowai/ui/main_window.py` імпортувати `from .results_dialog import ResultsDialog`.
+In `flowai/ui/main_window.py`, add `from .results_dialog import ResultsDialog`.
 
-У `select_workspace` рядок `session.unread_result = False` замінити на:
+In `select_workspace`, replace `session.unread_result = False` with the following.
 
 ```python
         had_unread_result = session.unread_result
         session.unread_result = False
 ```
 
-а в кінці методу, поруч із наявним показом `_show_pending_intervention`, додати:
+At the end of the method, add this alongside `_show_pending_intervention`.
 
 ```python
         if had_unread_result and session.run_state in {
@@ -1665,7 +1665,7 @@ class ResultsDialog(QDialog):
             QTimer.singleShot(0, self.show_run_results)
 ```
 
-Додати метод:
+Add the following method.
 
 ```python
     def show_run_results(self) -> None:
@@ -1680,9 +1680,9 @@ class ResultsDialog(QDialog):
         dialog.exec()
 ```
 
-- [ ] **Крок 5: Тест на автопоказ**
+- [ ] **Step 5: Test automatic display**
 
-Додати в `tests/test_workspaces_ui.py` тест, який перевіряє, що прапорець зчитується до скидання:
+In `tests/test_workspaces_ui.py`, verify that the flag is read before it is cleared.
 
 ```python
 def test_switching_to_finished_workspace_requests_results(monkeypatch) -> None:
@@ -1702,38 +1702,38 @@ def test_switching_to_finished_workspace_requests_results(monkeypatch) -> None:
     window.close()
 ```
 
-- [ ] **Крок 6: Прогнати тести й лінтер**
+- [ ] **Step 6: Run the tests and linter**
 
-Виконати: `.venv\Scripts\python -m pytest tests/ -q`
-Очікується: PASS.
-Виконати: `.venv\Scripts\python -m ruff check flowai tests`
-Очікується: `All checks passed!`
+Run: `.venv\Scripts\python -m pytest tests/ -q`
+Expected: PASS.
+Run: `.venv\Scripts\python -m ruff check flowai tests`
+Expected: `All checks passed!`
 
-- [ ] **Крок 7: Коміт**
+- [ ] **Step 7: Commit**
 
 ```bash
 git add flowai/ui/results_dialog.py flowai/ui/main_window.py tests/test_workspaces_ui.py
-git commit -m "feat: вікно Результати при поверненні до завершеного Flow"
+git commit -m "feat: show Results when returning to a completed Flow"
 ```
 
 ---
 
-# ФАЗА 2 — Правка 1: власний бюджет спроб на кожне завдання
+# PHASE 2 — Change 1. Give each task its own attempt limit
 
-### Задача 8: Модель — третій порт Result, ліміт спроб і статус «провалено»
+### Task 8: Model — A third Result port, an attempt limit and a failed state
 
-**Файли:**
-- Змінити: `flowai/models.py:47-49` (`RESULT_PORTS`), `flowai/models.py:167-173` (конфіг `result`), `flowai/models.py` (`validate`, `result_port_limit`)
-- Змінити: `flowai/ui/canvas.py:47-53` (`PORT_COLORS`)
-- Тест: `tests/test_core.py`
+**Files**
+- Modify `flowai/models.py:47-49` (`RESULT_PORTS`), `flowai/models.py:167-173` (`result` settings) and `flowai/models.py` (`validate` and `result_port_limit`).
+- Modify: `flowai/ui/canvas.py:47-53` (`PORT_COLORS`)
+- Test with `tests/test_core.py`.
 
-**Інтерфейси:**
-- Виробляє: `RESULT_PORTS = ("true", "false", "exhausted")`; конфіг `result` отримує `task_attempt_limit: int = 2`; `Workflow.exhausted_target(node_id: str) -> FlowNode | None` — повертає Tasks Manager, під'єднаний до жовтого порту, або `None`.
-- Споживає: наявний `normalize_managed_tasks`.
+**Interfaces**
+- Set `RESULT_PORTS = ("true", "false", "exhausted")` and add `task_attempt_limit: int = 2` to the `result` configuration. `Workflow.exhausted_target(node_id: str) -> FlowNode | None` returns the Tasks Manager connected to the yellow port, or `None`.
+- Use the existing `normalize_managed_tasks`.
 
-- [ ] **Крок 1: Написати падаючий тест**
+- [ ] **Step 1: Write a failing test**
 
-Додати в `tests/test_core.py`:
+Add the following to `tests/test_core.py`.
 
 ```python
 def test_result_has_exhausted_port_and_attempt_limit() -> None:
@@ -1762,20 +1762,20 @@ def test_exhausted_target_returns_manager() -> None:
     assert workflow.exhausted_target(result.id) is manager
 ```
 
-- [ ] **Крок 2: Запустити тести і переконатися, що вони падають**
+- [ ] **Step 2: Run the tests and confirm they fail**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_core.py -k exhausted -q`
-Очікується: FAIL — `KeyError: 'task_attempt_limit'`.
+Run: `.venv\Scripts\python -m pytest tests/test_core.py -k exhausted -q`
+Expected: FAIL — `KeyError: 'task_attempt_limit'`.
 
-- [ ] **Крок 3: Розширити модель**
+- [ ] **Step 3: Extend the model**
 
-У `flowai/models.py`:
+Update `flowai/models.py` as follows.
 
 ```python
 RESULT_PORTS = ("true", "false", "exhausted")
 ```
 
-У `_default_config` блок `"result"`:
+Update the `"result"` block in `_default_config`.
 
 ```python
         "result": {
@@ -1788,19 +1788,19 @@ RESULT_PORTS = ("true", "false", "exhausted")
         },
 ```
 
-У `result_port_limit` на початку додати:
+Add this at the start of `result_port_limit`.
 
 ```python
         if node.kind == "result" and port == "exhausted":
-            # Жовтий вихід не має ліміту: він і є реакцією на вичерпаний ліміт.
+            # The yellow output handles exhausted limits and has no limit of its own.
             return 10**6
 ```
 
-Додати метод у `Workflow`:
+Add this method to `Workflow`.
 
 ```python
     def exhausted_target(self, node_id: str) -> FlowNode | None:
-        """Tasks Manager, у який веде жовтий вихід Result, якщо він з'єднаний."""
+        """Tasks Manager connected to the yellow Result output, if any."""
         for edge in self.outgoing(node_id, "exhausted"):
             target = self.find(edge.target)
             if target is not None and target.kind == "tasks_manager":
@@ -1808,7 +1808,7 @@ RESULT_PORTS = ("true", "false", "exhausted")
         return None
 ```
 
-У `validate` після циклу перевірки ребер додати:
+In `validate`, add the following after the edge validation loop.
 
 ```python
         for edge in self.edges:
@@ -1817,13 +1817,13 @@ RESULT_PORTS = ("true", "false", "exhausted")
             target = self.find(edge.target)
             if target is None or target.kind != "tasks_manager":
                 errors.append(
-                    "Вихід EXHAUSTED можна з'єднати лише з блоком Tasks Manager"
+                    "EXHAUSTED can connect only to a Tasks Manager node"
                 )
 ```
 
-- [ ] **Крок 4: Жовтий колір порту**
+- [ ] **Step 4: Color the port yellow**
 
-У `flowai/ui/canvas.py`:
+Update `flowai/ui/canvas.py` as follows.
 
 ```python
 PORT_COLORS = {
@@ -1836,40 +1836,40 @@ PORT_COLORS = {
 }
 ```
 
-- [ ] **Крок 5: Запустити тести**
+- [ ] **Step 5: Run the tests**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_core.py -q`
-Очікується: PASS.
+Run: `.venv\Scripts\python -m pytest tests/test_core.py -q`
+Expected: PASS.
 
-- [ ] **Крок 6: Коміт**
+- [ ] **Step 6: Commit**
 
 ```bash
 git add flowai/models.py flowai/ui/canvas.py tests/test_core.py
-git commit -m "feat: третій вихід Result EXHAUSTED і ліміт спроб на завдання"
+git commit -m "feat: add an EXHAUSTED output to Result and limit attempts per task"
 ```
 
 ---
 
-### Задача 9: Рушій — лічильник спроб на завдання і маршрут у жовтий порт
+### Task 9: Engine — Count attempts per task and route through the yellow port
 
-**Файли:**
-- Змінити: `flowai/engine.py:636-726` (`_execute_tasks_manager`), `flowai/engine.py:726-860` (`_execute_result`)
-- Змінити: `flowai/engine.py:93-150` (`RunCheckpoint` — новий словник)
-- Тест: `tests/test_core.py`
+**Files**
+- Modify: `flowai/engine.py:636-726` (`_execute_tasks_manager`), `flowai/engine.py:726-860` (`_execute_result`)
+- Modify `flowai/engine.py:93-150` to add a dictionary to `RunCheckpoint`.
+- Test with `tests/test_core.py`.
 
-**Інтерфейси:**
-- Виробляє: `RunCheckpoint.task_attempts: dict[str, int]` із ключем `f"{result_node_id}:{task_id}"`; у `task_progress[manager_id]` з'являється список `"failed_task_ids"`; у `NodeResult.data` ноди Result — ключі `"task_outcome": "failed"` і `"failed_task_id"`.
-- Споживає: `Workflow.exhausted_target`, `RunCheckpoint.task_progress`.
+**Interfaces**
+- Add `RunCheckpoint.task_attempts: dict[str, int]` keyed by `f"{result_node_id}:{task_id}"`. Add the `"failed_task_ids"` list to `task_progress[manager_id]`. In the Result node's `NodeResult.data`, include `"task_outcome": "failed"` and `"failed_task_id"`.
+- Use `Workflow.exhausted_target` and `RunCheckpoint.task_progress`.
 
-**Ключова тонкість:** `_execute_tasks_manager` зараз безумовно зараховує активне завдання у `completed_task_ids` при кожному вході. Провалене завдання не має туди потрапити, інакше воно намалюється галочкою.
+**Important detail.** `_execute_tasks_manager` currently adds the active task to `completed_task_ids` on every visit. Exclude failed tasks to avoid marking them with a check.
 
-- [ ] **Крок 1: Написати падаючий тест**
+- [ ] **Step 1: Write a failing test**
 
-Додати в `tests/test_core.py`:
+Add the following to `tests/test_core.py`.
 
 ```python
 def test_task_exhausts_own_attempt_budget(tmp_path: Path) -> None:
-    """Друга поразка на тому самому завданні йде в EXHAUSTED, а не в діалог."""
+    """Route a second failure of the same task to EXHAUSTED without a dialog."""
     pipeline = Pipeline(tmp_path, with_tasks_manager=True)
     pipeline.result.config["task_attempt_limit"] = 2
     pipeline.result.config["false_limit"] = 99
@@ -1880,42 +1880,42 @@ def test_task_exhausts_own_attempt_budget(tmp_path: Path) -> None:
     def always_reject(call: dict[str, Any]) -> str:
         if "reviewer-model" == call["model"]:
             return json.dumps(
-                {"verdict": False, "score": 1, "reason": "ні", "must_fix": ["фікс"]}
+                {"verdict": False, "score": 1, "reason": "no", "must_fix": ["fix"]}
             )
-        return "робота"
+        return "work"
 
     codex_adapter.FAKE_RESPONDER = always_reject
     runner = WorkflowRunner(pipeline.workflow)
     checkpoint = runner.run()
 
     progress = checkpoint.task_progress[pipeline.manager.id]
-    assert progress["failed_task_ids"], "Завдання мало бути позначене провальним"
+    assert progress["failed_task_ids"], "The task should have been marked as failed"
     assert checkpoint.task_attempts[
         f"{pipeline.result.id}:{progress['failed_task_ids'][0]}"
     ] == 2
 ```
 
-Розширити клас `Pipeline` у тому ж файлі прапорцем `with_tasks_manager`, який додає ноду `tasks_manager` з двома завданнями, ребро `manager --next--> executor`, ребро `result --true--> manager` і робить менеджер коренем маршруту.
+Extend `Pipeline` in the same file with a `with_tasks_manager` flag. Add a `tasks_manager` node with two tasks, the edges `manager --next--> executor` and `result --true--> manager`, and make the manager the entry point.
 
-- [ ] **Крок 2: Запустити тест і переконатися, що він падає**
+- [ ] **Step 2: Run the test and confirm it fails**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_core.py::test_task_exhausts_own_attempt_budget -q`
-Очікується: FAIL — `AttributeError: 'RunCheckpoint' object has no attribute 'task_attempts'`.
+Run: `.venv\Scripts\python -m pytest tests/test_core.py::test_task_exhausts_own_attempt_budget -q`
+Expected: FAIL — `AttributeError: 'RunCheckpoint' object has no attribute 'task_attempts'`.
 
-- [ ] **Крок 3: Додати лічильник у чекпоінт**
+- [ ] **Step 3: Add the counter to the checkpoint**
 
-У `flowai/engine.py` у датакласі `RunCheckpoint` додати поле, а також його серіалізацію:
+In `flowai/engine.py`, add a field to `RunCheckpoint` and include it in serialization.
 
 ```python
     task_attempts: dict[str, int] = field(default_factory=dict)
 ```
 
-у `to_dict`: `"task_attempts": dict(self.task_attempts),`
-у `from_dict`: `task_attempts=dict(raw.get("task_attempts") or {}),`
+In `to_dict` add `"task_attempts": dict(self.task_attempts),`.
+In `from_dict` add `task_attempts=dict(raw.get("task_attempts") or {}),`.
 
-- [ ] **Крок 4: Рахувати спроби в `_execute_result`**
+- [ ] **Step 4: Count attempts in `_execute_result`**
 
-У `flowai/engine.py` у `_execute_result` після рядка `port = "true" if verdict else "false"` додати визначення активного завдання:
+In `flowai/engine.py`, identify the active task in `_execute_result` after `port = "true" if verdict else "false"`.
 
 ```python
         with self._control_lock:
@@ -1926,7 +1926,7 @@ def test_task_exhausts_own_attempt_budget(tmp_path: Path) -> None:
             active_task_id = str(progress.get("active_task_id", ""))
 ```
 
-Після блоку, який обробляє відповіді користувача (`add_attempts` / `force_branch`), і **перед** перевіркою глобального ліміту вставити перевірку бюджету завдання:
+Check the task's remaining attempts after processing user decisions (`add_attempts` or `force_branch`) and **before** testing the global limit.
 
 ```python
         failed_task_id = ""
@@ -1950,15 +1950,15 @@ def test_task_exhausts_own_attempt_budget(tmp_path: Path) -> None:
                     "task_exhausted",
                     node=node,
                     message=(
-                        f"Завдання вичерпало {attempt_limit} спроби — "
-                        "переходимо до наступного"
+                        f"The task used all {attempt_limit} attempts. "
+                        "Moving to the next task"
                     ),
                     task_id=active_task_id,
                     attempts=used_attempts,
                 )
 ```
 
-Перевірку глобального ліміту (`if not forced and used + 1 > limit:`) обгорнути так, щоб вона не спрацьовувала для жовтого порту:
+Guard the global limit check (`if not forced and used + 1 > limit:`) so it skips the yellow port.
 
 ```python
         key = f"{node.id}:{port}"
@@ -1967,10 +1967,10 @@ def test_task_exhausts_own_attempt_budget(tmp_path: Path) -> None:
             configured_limit = self.workflow.result_port_limit(node, port)
         limit = configured_limit + self.checkpoint.limit_grants.get(key, 0)
         if port != "exhausted" and not forced and used + 1 > limit:
-            raise InterventionRequired(...)   # блок лишається без змін
+            raise InterventionRequired(...)   # Keep the existing block.
 ```
 
-У фінальний словник `data` додати:
+Include the following in the final `data` dictionary.
 
 ```python
         if failed_task_id:
@@ -1978,20 +1978,20 @@ def test_task_exhausts_own_attempt_budget(tmp_path: Path) -> None:
             data["failed_task_id"] = failed_task_id
 ```
 
-а гілку тексту доповнити:
+Extend the text branch as follows.
 
 ```python
         if port == "true":
             ...
         elif port == "exhausted":
-            text = reason or "Завдання вичерпало ліміт спроб"
+            text = reason or "The task reached its attempt limit"
         else:
-            text = reason or "Результат відправлено на переробку"
+            text = reason or "Result returned for revision"
 ```
 
-- [ ] **Крок 5: Не зараховувати провалені завдання як виконані**
+- [ ] **Step 5: Keep failed tasks out of the completed list**
 
-У `flowai/engine.py` у `_execute_tasks_manager` замінити початок методу:
+In `flowai/engine.py`, replace the start of `_execute_tasks_manager`.
 
 ```python
         progress = self.checkpoint.task_progress.setdefault(
@@ -2013,7 +2013,7 @@ def test_task_exhausts_own_attempt_budget(tmp_path: Path) -> None:
             completed.append(active_id)
 ```
 
-Вибір наступного завдання має пропускати і виконані, і провалені:
+When selecting the next task, skip both completed and failed tasks.
 
 ```python
         finished = set(completed) | set(failed)
@@ -2023,9 +2023,9 @@ def test_task_exhausts_own_attempt_budget(tmp_path: Path) -> None:
         )
 ```
 
-Далі `progress["failed_task_ids"] = failed` поруч із наявними записами прогресу.
+Store `progress["failed_task_ids"] = failed` alongside the existing progress entries.
 
-У побудові `states` статус визначати так:
+Determine the status in `states` as follows.
 
 ```python
             status = (
@@ -2039,16 +2039,16 @@ def test_task_exhausts_own_attempt_budget(tmp_path: Path) -> None:
             )
 ```
 
-У подію `tasks_progress` і в обидва `data` додати `failed_count=len(failed)`.
+Add `failed_count=len(failed)` to the `tasks_progress` event and both `data` dictionaries.
 
-- [ ] **Крок 6: Запустити тест і переконатися, що він проходить**
+- [ ] **Step 6: Run the test and confirm it passes**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_core.py::test_task_exhausts_own_attempt_budget -q`
-Очікується: PASS.
+Run: `.venv\Scripts\python -m pytest tests/test_core.py::test_task_exhausts_own_attempt_budget -q`
+Expected: PASS.
 
-- [ ] **Крок 7: Тест на fallback без жовтого ребра**
+- [ ] **Step 7: Test fallback behavior without a yellow edge**
 
-Додати в `tests/test_core.py`:
+Add the following to `tests/test_core.py`.
 
 ```python
 def test_without_exhausted_edge_old_dialog_still_fires(tmp_path: Path) -> None:
@@ -2057,9 +2057,9 @@ def test_without_exhausted_edge_old_dialog_still_fires(tmp_path: Path) -> None:
     pipeline.result.config["false_limit"] = 1
 
     codex_adapter.FAKE_RESPONDER = lambda call: (
-        json.dumps({"verdict": False, "score": 1, "reason": "ні", "must_fix": []})
+        json.dumps({"verdict": False, "score": 1, "reason": "no", "must_fix": []})
         if call["model"] == "reviewer-model"
-        else "робота"
+        else "work"
     )
     runner = WorkflowRunner(pipeline.workflow)
     checkpoint = runner.run()
@@ -2068,46 +2068,46 @@ def test_without_exhausted_edge_old_dialog_still_fires(tmp_path: Path) -> None:
         for item in checkpoint.outputs.values()
         if item.get("status") == "waiting"
     ]
-    assert waiting, "Без жовтого ребра має спрацювати старий діалог ліміту"
+    assert waiting, "Without the yellow edge, the original limit dialog should open"
 ```
 
-- [ ] **Крок 8: Прогнати всі тести й лінтер**
+- [ ] **Step 8: Run all tests and the linter**
 
-Виконати: `.venv\Scripts\python -m pytest tests/ -q`
-Очікується: PASS.
-Виконати: `.venv\Scripts\python -m ruff check flowai tests`
-Очікується: `All checks passed!`
+Run: `.venv\Scripts\python -m pytest tests/ -q`
+Expected: PASS.
+Run: `.venv\Scripts\python -m ruff check flowai tests`
+Expected: `All checks passed!`
 
-- [ ] **Крок 9: Коміт**
+- [ ] **Step 9: Commit**
 
 ```bash
 git add flowai/engine.py tests/test_core.py
-git commit -m "feat: per-task бюджет спроб і маршрут у порт EXHAUSTED"
+git commit -m "feat: track per-task attempts and route exhausted tasks to EXHAUSTED"
 ```
 
 ---
 
-### Задача 10: Канвас та Інспектор — хрестик, жовтий порт, поле ліміту
+### Task 10: Canvas and Inspector — Failure marker, yellow port and attempt limit
 
-**Файли:**
-- Змінити: `flowai/ui/canvas.py:363-399` (`_layout_ports`, `refresh_port_labels`), `502-553` (`_paint_tasks`)
-- Змінити: `flowai/ui/inspector.py:66-71`, `505-515`, `547-549`, `576-578`, `702-705`, `786-789`, `840-845`
-- Змінити: `flowai/ui/main_window.py` (`_handle_run_event` — подія `task_exhausted`)
-- Тест: `tests/test_workspaces_ui.py`
+**Files**
+- Modify: `flowai/ui/canvas.py:363-399` (`_layout_ports`, `refresh_port_labels`), `502-553` (`_paint_tasks`)
+- Modify: `flowai/ui/inspector.py:66-71`, `505-515`, `547-549`, `576-578`, `702-705`, `786-789`, `840-845`
+- Modify `flowai/ui/main_window.py` so `_handle_run_event` handles `task_exhausted`.
+- Test with `tests/test_workspaces_ui.py`.
 
-**Інтерфейси:**
-- Споживає: `PORT_COLORS["exhausted"]`, статус завдання `"failed"`, конфіг `task_attempt_limit`.
-- Виробляє: `Inspector.task_attempt_limit: NoWheelSpinBox`.
+**Interfaces**
+- Use `PORT_COLORS["exhausted"]`, the `"failed"` task state and the `task_attempt_limit` setting.
+- Add `Inspector.task_attempt_limit: NoWheelSpinBox`.
 
-- [ ] **Крок 1: Написати падаючий тест**
+- [ ] **Step 1: Write a failing test**
 
-Додати в `tests/test_workspaces_ui.py`:
+Add the following to `tests/test_workspaces_ui.py`.
 
 ```python
 def test_result_node_has_three_ports_and_attempt_field() -> None:
     application()
     scene = FlowScene()
-    workflow = Workflow(name="Тест")
+    workflow = Workflow(name="Test")
     result = FlowNode.create("result")
     workflow.nodes = [result]
     scene.set_workflow(workflow)
@@ -2120,14 +2120,14 @@ def test_result_node_has_three_ports_and_attempt_field() -> None:
     assert inspector.task_attempt_limit.value() == 2
 ```
 
-- [ ] **Крок 2: Запустити тест і переконатися, що він падає**
+- [ ] **Step 2: Run the test and confirm it fails**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_workspaces_ui.py::test_result_node_has_three_ports_and_attempt_field -q`
-Очікується: FAIL — порти не збігаються.
+Run: `.venv\Scripts\python -m pytest tests/test_workspaces_ui.py::test_result_node_has_three_ports_and_attempt_field -q`
+The test should fail because the ports differ.
 
-- [ ] **Крок 3: Розкласти три порти**
+- [ ] **Step 3: Lay out three ports**
 
-У `flowai/ui/canvas.py` у `_layout_ports` гілку `result` замінити на:
+In `flowai/ui/canvas.py`, replace the `result` branch of `_layout_ports`.
 
 ```python
         elif self.model.kind == "result":
@@ -2137,7 +2137,7 @@ def test_result_node_has_three_ports_and_attempt_field() -> None:
                     port.setPos(self.node_width, self.node_height * index / 4)
 ```
 
-У `refresh_port_labels` цикл `for name in ("true", "false"):` лишити як є — жовтий порт лічильника не показує; замість цього після циклу додати:
+In `refresh_port_labels`, keep the `for name in ("true", "false"):` loop. The yellow port has no counter. Add the following after the loop.
 
 ```python
         exhausted = self.output_ports.get("exhausted")
@@ -2146,11 +2146,11 @@ def test_result_node_has_three_ports_and_attempt_field() -> None:
             exhausted.set_label(f"EXHAUSTED {limit}")
 ```
 
-У `_minimum_height` для ноди `result` підняти мінімум, щоб три порти не злипались: повертати `max(150.0, ...)` → для `result` використати `max(170.0, ...)`.
+In `_minimum_height`, raise the minimum height for `result` nodes from `max(150.0, ...)` to `max(170.0, ...)` to keep the three ports apart.
 
-- [ ] **Крок 4: Червоний хрестик для провалених завдань**
+- [ ] **Step 4: Mark failed tasks with a red cross**
 
-У `flowai/ui/canvas.py` у `_paint_tasks` у ланцюжку статусів додати гілку перед `else`:
+In `flowai/ui/canvas.py`, add a branch before `else` in the status checks in `_paint_tasks`.
 
 ```python
             elif status == "failed":
@@ -2159,7 +2159,7 @@ def test_result_node_has_three_ports_and_attempt_field() -> None:
                 painter.drawLine(QPointF(24, y + 4), QPointF(14, y + 13))
 ```
 
-Колір тексту заголовка для провалених теж зробити червонуватим:
+Tint the title text red for failed tasks as well.
 
 ```python
             if status == "running":
@@ -2170,75 +2170,75 @@ def test_result_node_has_three_ports_and_attempt_field() -> None:
                 painter.setPen(QColor("#CBD5E1"))
 ```
 
-У футері показати провалені:
+Include failures in the footer.
 
 ```python
         failed = sum(1 for task in self.task_states if task.get("status") == "failed")
-        summary = f"Виконано {completed}/{len(self.task_states)}"
+        summary = f"Completed {completed}/{len(self.task_states)}"
         if failed:
-            summary += f" · провалено {failed}"
+            summary += f" · failed {failed}"
 ```
 
-- [ ] **Крок 5: Поле ліміту в Інспекторі**
+- [ ] **Step 5: Add the limit field to the Inspector**
 
-У `flowai/ui/inspector.py`:
-- у словнику дозволених полів для `"result"` (рядки 66–71) додати `"task_attempt_limit"`;
-- після `self.false_limit` створити віджет:
+Update `flowai/ui/inspector.py` as follows.
+- Add `"task_attempt_limit"` to the allowed fields for `"result"` (lines 66–71).
+- Create the widget after `self.false_limit`.
 
 ```python
         self.task_attempt_limit = NoWheelSpinBox()
         self.task_attempt_limit.setRange(1, 99)
         self.task_attempt_limit.setToolTip(
-            "Скільки разів одне завдання Tasks Manager може піти на переробку, "
-            "перш ніж спрацює жовтий вихід EXHAUSTED"
+            "How many times a Tasks Manager task can be sent back for revision "
+            "before the yellow EXHAUSTED output fires"
         )
-        self.node_form.addRow("Ліміт спроб на завдання", self.task_attempt_limit)
+        self.node_form.addRow("Attempts per task", self.task_attempt_limit)
 ```
 
-- додати віджет у мапу полів (`"task_attempt_limit": self.task_attempt_limit`);
-- підключити сигнал: `self.task_attempt_limit.valueChanged.connect(self._save_node)`;
-- увімкнути разом з іншими полями Result: `self.task_attempt_limit.setEnabled(True)`;
-- завантаження: `self.task_attempt_limit.setValue(int(node.config.get("task_attempt_limit", 2)))`;
-- збереження: `node.config["task_attempt_limit"] = self.task_attempt_limit.value()`.
+- Add `"task_attempt_limit": self.task_attempt_limit` to the field map.
+- Connect the signal with `self.task_attempt_limit.valueChanged.connect(self._save_node)`.
+- Enable the widget alongside the other Result fields using `self.task_attempt_limit.setEnabled(True)`.
+- Load the value with `self.task_attempt_limit.setValue(int(node.config.get("task_attempt_limit", 2)))`.
+- Save the value with `node.config["task_attempt_limit"] = self.task_attempt_limit.value()`.
 
-- [ ] **Крок 6: Показати подію в журналі**
+- [ ] **Step 6: Log the event**
 
-У `flowai/ui/main_window.py` у `_handle_run_event` додати гілку перед `elif message:`:
+In `flowai/ui/main_window.py`, add a branch in `_handle_run_event` before `elif message:`.
 
 ```python
         elif event_type == "task_exhausted":
             self._append_session_log(session, f"{prefix}: ✖ {message}", color=color)
 ```
 
-- [ ] **Крок 7: Прогнати тести й лінтер**
+- [ ] **Step 7: Run the tests and linter**
 
-Виконати: `.venv\Scripts\python -m pytest tests/ -q`
-Очікується: PASS.
-Виконати: `.venv\Scripts\python -m ruff check flowai tests`
-Очікується: `All checks passed!`
+Run: `.venv\Scripts\python -m pytest tests/ -q`
+Expected: PASS.
+Run: `.venv\Scripts\python -m ruff check flowai tests`
+Expected: `All checks passed!`
 
-- [ ] **Крок 8: Коміт**
+- [ ] **Step 8: Commit**
 
 ```bash
 git add flowai/ui/canvas.py flowai/ui/inspector.py flowai/ui/main_window.py tests/test_workspaces_ui.py
-git commit -m "feat: жовтий порт EXHAUSTED, червоний хрестик і поле ліміту спроб"
+git commit -m "feat: show a yellow EXHAUSTED port, failure marks and an attempt limit field"
 ```
 
 ---
 
-### Задача 11: Підсумок запуску з провалами
+### Task 11: Summarize runs with failed tasks
 
-**Файли:**
-- Змінити: `flowai/workspaces.py` (`status_text`)
-- Змінити: `flowai/ui/main_window.py:1675-1723` (`_run_completed`)
-- Змінити: `flowai/work_review.py` (запис провалених завдань у протокол)
-- Тест: `tests/test_workspaces_ui.py`, `tests/test_core.py`
+**Files**
+- Modify: `flowai/workspaces.py` (`status_text`)
+- Modify: `flowai/ui/main_window.py:1675-1723` (`_run_completed`)
+- Modify `flowai/work_review.py` to record failed tasks in the protocol.
+- Test with `tests/test_workspaces_ui.py` and `tests/test_core.py`.
 
-**Інтерфейси:**
-- Виробляє: новий `run_state` — `"completed_with_failures"`; `status_text` для нього — `"Виконано з провалами"`.
-- Споживає: `session.task_states` (де вже є статуси `failed`).
+**Interfaces**
+- Add `"completed_with_failures"` as a `run_state` value and display `"Completed with failures"` in `status_text`.
+- Read `session.task_states`, which already includes `failed` states.
 
-- [ ] **Крок 1: Написати падаючий тест**
+- [ ] **Step 1: Write a failing test**
 
 ```python
 def test_run_with_failed_tasks_reports_partial_success() -> None:
@@ -2248,31 +2248,31 @@ def test_run_with_failed_tasks_reports_partial_success() -> None:
     assert session is not None
     session.task_states = {
         "n1": [
-            {"id": "t1", "title": "Перше", "status": "completed", "seconds": 1.0},
-            {"id": "t2", "title": "Друге", "status": "failed", "seconds": 2.0},
+            {"id": "t1", "title": "First", "status": "completed", "seconds": 1.0},
+            {"id": "t2", "title": "Second", "status": "failed", "seconds": 2.0},
         ]
     }
     window._run_completed(session.id, None)
     assert session.run_state == "completed_with_failures"
-    assert session.status_text == "Виконано з провалами"
+    assert session.status_text == "Completed with failures"
     window.close()
 ```
 
-- [ ] **Крок 2: Запустити тест і переконатися, що він падає**
+- [ ] **Step 2: Run the test and confirm it fails**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_workspaces_ui.py::test_run_with_failed_tasks_reports_partial_success -q`
-Очікується: FAIL — `assert 'completed' == 'completed_with_failures'`.
+Run: `.venv\Scripts\python -m pytest tests/test_workspaces_ui.py::test_run_with_failed_tasks_reports_partial_success -q`
+Expected: FAIL — `assert 'completed' == 'completed_with_failures'`.
 
-- [ ] **Крок 3: Додати статус**
+- [ ] **Step 3: Add the status**
 
-У `flowai/workspaces.py` у `status_text` перед перевіркою `completed` додати:
+In `flowai/workspaces.py`, add this before the `completed` check in `status_text`.
 
 ```python
         if self.run_state == "completed_with_failures":
-            return "Виконано з провалами"
+            return "Completed with failures"
 ```
 
-У `flowai/ui/main_window.py` у `_run_completed` у гілці успіху:
+In `flowai/ui/main_window.py`, update the success branch of `_run_completed`.
 
 ```python
         else:
@@ -2285,103 +2285,103 @@ def test_run_with_failed_tasks_reports_partial_success() -> None:
             if failed_tasks:
                 session.run_state = "completed_with_failures"
                 status = "completed_with_failures"
-                message = f"■ Виконано, провалено завдань: {len(failed_tasks)}"
+                message = f"■ Completed with {len(failed_tasks)} failed tasks"
             else:
                 session.run_state = "completed"
-                status, message = "success", "■ Виконання завершено"
+                status, message = "success", "■ Run completed"
             session.unread_result = session.id != self.current_workspace_id
 ```
 
-Умову сповіщення розширити: `if status in {"success", "failed", "completed_with_failures"}:`.
+Extend the notification condition to `if status in {"success", "failed", "completed_with_failures"}:`.
 
-- [ ] **Крок 4: Записати провали в протокол Work Reviewer**
+- [ ] **Step 4: Record failures in the Work Reviewer protocol**
 
-У `flowai/work_review.py` у методі, що закриває протокол (`finish`), додати рядок із підсумком завдань. Метод отримує статус запуску; додати необов'язковий аргумент:
+In `flowai/work_review.py`, include a task summary when `finish` closes the protocol. Add an optional argument alongside the run status.
 
 ```python
     def finish(self, status: str, failed_tasks: list[str] | None = None) -> None:
 ```
 
-і дописати в кінець протоколу, коли список непорожній:
+When the list is nonempty, append the following to the protocol.
 
 ```markdown
-## Провалені завдання
+## Failed tasks
 
-- <заголовок завдання> — вичерпано ліміт спроб
+- <task title> — attempt limit reached
 ```
 
-У `flowai/engine.py` у виклику `self.protocol.finish(status)` передати список заголовків провалених завдань, зібраний із `self.checkpoint.task_progress`.
+In `flowai/engine.py`, collect failed task titles from `self.checkpoint.task_progress` and pass them to `self.protocol.finish(status)`.
 
-- [ ] **Крок 5: Прогнати тести й лінтер**
+- [ ] **Step 5: Run the tests and linter**
 
-Виконати: `.venv\Scripts\python -m pytest tests/ -q`
-Очікується: PASS.
-Виконати: `.venv\Scripts\python -m ruff check flowai tests`
-Очікується: `All checks passed!`
+Run: `.venv\Scripts\python -m pytest tests/ -q`
+Expected: PASS.
+Run: `.venv\Scripts\python -m ruff check flowai tests`
+Expected: `All checks passed!`
 
-- [ ] **Крок 6: Документація**
+- [ ] **Step 6: Documentation**
 
-У `README.md` і `FLOWAI_NODE_GUIDE.md` описати новий вихід:
+Document the new output in `README.md` and `FLOWAI_NODE_GUIDE.md`.
 
 ```markdown
-Блок **Result** має третій вихід **EXHAUSTED** (жовтий). Він спрацьовує, коли
-одне завдання Tasks Manager вичерпало власний ліміт спроб (поле «Ліміт спроб на
-завдання», за замовчуванням 2). Завдання отримує червоний хрестик, Flow без
-жодного діалогу переходить до наступного завдання, а в кінці запуск позначається
-як «Виконано з провалами». Якщо жовтий вихід нікуди не з'єднаний, поводження
-лишається старим: Flow зупиняється й питає, чи додати спроби.
+The **Result** block has a third output, **EXHAUSTED** (yellow). It fires when
+a Tasks Manager task reaches its attempt limit. The default for “Attempts per
+task” is 2. A red cross marks the failed task. The Flow moves straight to the
+next task without opening a dialog and ends with the status “Completed
+with failures.” If the yellow port is disconnected, the Flow still pauses
+and asks whether to add attempts.
 ```
 
-- [ ] **Крок 7: Коміт**
+- [ ] **Step 7: Commit**
 
 ```bash
 git add flowai/workspaces.py flowai/ui/main_window.py flowai/work_review.py flowai/engine.py README.md FLOWAI_NODE_GUIDE.md tests/
-git commit -m "feat: статус Виконано з провалами і провалені завдання в протоколі"
+git commit -m "feat: report completed runs with failures and log failed tasks"
 ```
 
 ---
 
-# ФАЗА 3 — Сучасний інтерфейс
+# PHASE 3 — Modernize the interface
 
-**Чому саме тут.** Ця фаза вставлена перед чатом і AI-вікнами навмисно: у фазах 4–5 з'являється сім нових вікон, і будувати їх треба вже на новій дизайн-системі, інакше доведеться перефарбовувати двічі. Вікна з фази 1 (Stats, Результати, Files) перефарбуються самі, бо стилізуються через тему за objectName.
+**Why now.** Phases 4 and 5 add seven chat and AI windows. Defining styles first avoids styling them twice. The phase 1 dialogs (Stats, Results and Files) inherit theme changes through their object names.
 
-**Що саме зараз виглядає старомодно (за результатами огляду коду):**
-- Усі 8 вікон отримують світлий системний заголовок — програма темна, шапка біла.
-- Два джерела розміру шрифту: `app.setFont(QFont("Segoe UI", 10))` у `flowai/app.py:31` і `font-size: 13px` у `flowai/ui/theme.py`.
-- Локальні `setStyleSheet` повз тему: `main_window.py:1018`, `main_window.py:1033`, `workspace_sidebar.py:118`, `workspace_sidebar.py:157`, `workspace_sidebar.py:193`, `attachments.py:34`, `inspector.py:936-939`.
-- Плоска палітра без ієрархії поверхонь; радіуси 3/4/5/6/7/18 без системи; межі високого контрасту (`#344259` на `#1F2937`).
-- Анімації: `_blink_timer` на 550 мс дає різке ввімк/вимк блимання; `_running_timer` перемальовує на 10 fps, через що пульсація смикається. Плавних переходів немає ніде — у Qt QSS немає `transition`.
+**Issues identified during code review**
+- All eight windows show a light system title bar above a dark interface.
+- Two places define font size, `app.setFont(QFont("Segoe UI", 10))` in `flowai/app.py:31` and `font-size: 13px` in `flowai/ui/theme.py`.
+- Local `setStyleSheet` calls bypass the theme in `main_window.py:1018`, `main_window.py:1033`, `workspace_sidebar.py:118`, `workspace_sidebar.py:157`, `workspace_sidebar.py:193`, `attachments.py:34` and `inspector.py:936-939`.
+- The flat palette lacks visual hierarchy. Radii vary between 3, 4, 5, 6, 7 and 18 without a pattern. Borders have high contrast (`#344259` on `#1F2937`).
+- `_blink_timer` switches abruptly every 550 ms. `_running_timer` repaints at 10 fps, making the pulse jerky. Qt QSS lacks `transition`, and the app has no smooth transitions.
 
-**Рішення grill-сесії:** темна системна шапка через DWM (без безрамкових вікон); єдина дизайн-система з токенами; вбудовані Inter + JetBrains Mono; та сама темно-синя база, але з глибиною (поверхні, радіуси 8/12/16, тіні, фокус-кільце); анімації — функціональні плюс канвас.
+**Design decisions.** Keep native title bars and use DWM for dark mode. Define shared tokens and bundle Inter and JetBrains Mono. Keep the dark blue base, add layered surfaces, radii of 8/12/16, shadows and focus rings. Use animation for interaction feedback and on the canvas.
 
-**Припущення, яке я приймаю без окремого питання:** іконки — вбудований мінімальний набір SVG у стилі Lucide (ліцензія MIT) у `flowai/ui/assets/icons/`, який рендериться через `QtSvg` і підфарбовується кольором із токенів. Це логічно випливає з рішення вбудувати шрифти й потрібно для кнопок «трьох рівнів».
+**Assumption.** Bundle a small set of Lucide-style SVG icons (MIT) in `flowai/ui/assets/icons/`. Render with `QtSvg` and tint them using the palette. Bundling icons alongside fonts supports the three button levels.
 
 ---
 
-### Задача 12: Темна шапка вікон і вбудовані шрифти
+### Task 12: Dark title bars and bundled fonts
 
-**Файли:**
-- Створити: `flowai/ui/platform.py`
-- Створити: `flowai/ui/assets/fonts/` — `Inter-Regular.ttf`, `Inter-Medium.ttf`, `Inter-SemiBold.ttf`, `Inter-Bold.ttf`, `JetBrainsMono-Regular.ttf`
-- Створити: `flowai/ui/typography.py`
-- Змінити: `flowai/app.py:22-34`
-- Змінити: `pyproject.toml` (package-data)
-- Тест: `tests/test_theme_ui.py`
+**Files**
+- Create: `flowai/ui/platform.py`
+- Create: `flowai/ui/assets/fonts/` — `Inter-Regular.ttf`, `Inter-Medium.ttf`, `Inter-SemiBold.ttf`, `Inter-Bold.ttf`, `JetBrainsMono-Regular.ttf`
+- Create: `flowai/ui/typography.py`
+- Modify: `flowai/app.py:22-34`
+- Modify: `pyproject.toml` (package-data)
+- Test with `tests/test_theme_ui.py`.
 
-**Інтерфейси:**
-- Виробляє:
-  - `flowai/ui/platform.py::apply_dark_titlebar(widget: QWidget) -> bool` — вмикає темну шапку конкретному вікну, повертає `True`, якщо вдалося.
-  - `flowai/ui/platform.py::DarkTitleBarFilter(QObject)` — глобальний фільтр подій, який чіпляє темну шапку кожному новому вікну верхнього рівня; `install_dark_titlebar(app: QApplication) -> DarkTitleBarFilter`.
-  - `flowai/ui/typography.py::load_fonts() -> tuple[str, str]` — повертає `(ui_family, mono_family)`, з відкатом на `("Segoe UI", "Consolas")`, якщо ttf не знайдено.
-- Споживає: нічого з попередніх задач.
+**Interfaces**
+- This task provides the following interfaces.
+  - `flowai/ui/platform.py::apply_dark_titlebar(widget: QWidget) -> bool` sets the dark title bar on one window and returns `True` on success.
+  - `flowai/ui/platform.py::DarkTitleBarFilter(QObject)` is an application-wide event filter for new top-level windows. Install it with `install_dark_titlebar(app: QApplication) -> DarkTitleBarFilter`.
+  - `flowai/ui/typography.py::load_fonts() -> tuple[str, str]` returns `(ui_family, mono_family)` and falls back to `("Segoe UI", "Consolas")` if the TTF files are missing.
+- This task has no dependencies on earlier tasks.
 
-- [ ] **Крок 1: Покласти шрифти в репозиторій**
+- [ ] **Step 1: Add fonts to the repository**
 
-Завантажити Inter (github.com/rsms/inter, OFL) і JetBrains Mono (github.com/JetBrains/JetBrainsMono, OFL), покласти статичні `.ttf` у `flowai/ui/assets/fonts/` під іменами зі списку файлів вище. Поруч створити `flowai/ui/assets/fonts/LICENSE.txt` із текстом обох ліцензій OFL.
+Get Inter (github.com/rsms/inter, OFL) and JetBrains Mono (github.com/JetBrains/JetBrainsMono, OFL). Store the static `.ttf` files in `flowai/ui/assets/fonts/` using the names above. Include both OFL licenses in `flowai/ui/assets/fonts/LICENSE.txt`.
 
-- [ ] **Крок 2: Написати падаючий тест**
+- [ ] **Step 2: Write a failing test**
 
-Створити `tests/test_theme_ui.py`:
+Create `tests/test_theme_ui.py` with these tests.
 
 ```python
 from __future__ import annotations
@@ -2415,12 +2415,12 @@ def test_apply_dark_titlebar_never_raises() -> None:
     widget.close()
 ```
 
-- [ ] **Крок 3: Запустити тест і переконатися, що він падає**
+- [ ] **Step 3: Run the test and confirm it fails**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_theme_ui.py -q`
-Очікується: FAIL — `ModuleNotFoundError: No module named 'flowai.ui.platform'`.
+Run: `.venv\Scripts\python -m pytest tests/test_theme_ui.py -q`
+Expected: FAIL — `ModuleNotFoundError: No module named 'flowai.ui.platform'`.
 
-- [ ] **Крок 4: Створити `flowai/ui/platform.py`**
+- [ ] **Step 4: Create `flowai/ui/platform.py`**
 
 ```python
 from __future__ import annotations
@@ -2435,13 +2435,13 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 LOGGER = logging.getLogger(__name__)
 
-# Windows 10 1903+ використовує атрибут 20; ранні збірки 1809–1903 — 19.
+# Use attribute 20 on Windows 10 1903+ and 19 on early 1809–1903 builds.
 DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 DWMWA_USE_IMMERSIVE_DARK_MODE_LEGACY = 19
 
 
 def apply_dark_titlebar(widget: QWidget) -> bool:
-    """Зробити системну шапку вікна темною. Поза Windows — тихо нічого не робить."""
+    """Enable a dark native title bar. Do nothing outside Windows."""
     if sys.platform != "win32":
         return False
     try:
@@ -2462,7 +2462,7 @@ def apply_dark_titlebar(widget: QWidget) -> bool:
                 ctypes.sizeof(value),
             )
         except (AttributeError, OSError):
-            LOGGER.debug("DwmSetWindowAttribute недоступний", exc_info=True)
+            LOGGER.debug("DwmSetWindowAttribute is unavailable", exc_info=True)
             return False
         if status == 0:
             applied = True
@@ -2471,7 +2471,7 @@ def apply_dark_titlebar(widget: QWidget) -> bool:
 
 
 class DarkTitleBarFilter(QObject):
-    """Чіпляє темну шапку кожному вікну верхнього рівня при першому показі."""
+    """Apply the dark title bar when each top-level window first appears."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -2493,9 +2493,9 @@ def install_dark_titlebar(app: QApplication) -> DarkTitleBarFilter:
     return dark_filter
 ```
 
-**Зауваження для виконавця:** якщо на конкретній збірці Windows шапка не перемальовується одразу після `DwmSetWindowAttribute`, це відома поведінка DWM. Правильний обхід — викликати `apply_dark_titlebar` у `showEvent` **до першої відмальовки**, що фільтр і робить, ловлячи `QEvent.Show`. Не використовуйте `hide()/show()` для форсування перемальовки — це дає видиме мерехтіння.
+**Implementation note.** On some Windows builds, DWM may delay repainting after `DwmSetWindowAttribute`. Call `apply_dark_titlebar` in `showEvent` **before the first paint** by filtering `QEvent.Show`. Avoid `hide()/show()`, which causes visible flicker.
 
-- [ ] **Крок 5: Створити `flowai/ui/typography.py`**
+- [ ] **Step 5: Create `flowai/ui/typography.py`**
 
 ```python
 from __future__ import annotations
@@ -2520,14 +2520,14 @@ def _load_family(file_names: list[str]) -> str:
             continue
         font_id = QFontDatabase.addApplicationFont(str(path))
         if font_id < 0:
-            LOGGER.warning("Не вдалося завантажити шрифт %s", path)
+            LOGGER.warning("Could not load font %s", path)
             continue
         families.extend(QFontDatabase.applicationFontFamilies(font_id))
     return families[0] if families else ""
 
 
 def load_fonts() -> tuple[str, str]:
-    """Завантажити вбудовані шрифти; повернути родини для інтерфейсу й коду."""
+    """Load bundled fonts and return the UI and code font families."""
     ui_family = _load_family(
         [
             "Inter-Regular.ttf",
@@ -2540,9 +2540,9 @@ def load_fonts() -> tuple[str, str]:
     return ui_family or UI_FALLBACK, mono_family or MONO_FALLBACK
 ```
 
-- [ ] **Крок 6: Підключити у `flowai/app.py`**
+- [ ] **Step 6: Integrate the changes in `flowai/app.py`**
 
-Замінити блок налаштування застосунку:
+Replace the application setup block.
 
 ```python
     app = QApplication(sys.argv)
@@ -2557,7 +2557,7 @@ def load_fonts() -> tuple[str, str]:
     install_dark_titlebar(app)
 ```
 
-з імпортами:
+Include these imports.
 
 ```python
 from .ui.platform import install_dark_titlebar
@@ -2565,58 +2565,58 @@ from .ui.theme import build_style
 from .ui.typography import load_fonts
 ```
 
-(`build_style` створюється в наступній задачі; поки що додати в `theme.py` тимчасову обгортку `def build_style(ui_family: str, mono_family: str) -> str: return APP_STYLE`, щоб фаза лишалася працездатною покроково.)
+The next task implements `build_style`. Add a temporary wrapper to `theme.py` to keep this step runnable. Use `def build_style(ui_family: str, mono_family: str) -> str: return APP_STYLE`.
 
-- [ ] **Крок 7: Додати ресурси в пакет**
+- [ ] **Step 7: Package the assets**
 
-У `pyproject.toml` після секції `[tool.setuptools.packages.find]` додати:
+In `pyproject.toml`, insert this after `[tool.setuptools.packages.find]`.
 
 ```toml
 [tool.setuptools.package-data]
 "flowai.ui" = ["assets/fonts/*.ttf", "assets/fonts/LICENSE.txt", "assets/icons/*.svg"]
 ```
 
-- [ ] **Крок 8: Запустити тести**
+- [ ] **Step 8: Run the tests**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_theme_ui.py -q`
-Очікується: PASS, два тести.
+Run: `.venv\Scripts\python -m pytest tests/test_theme_ui.py -q`
+Both tests should pass.
 
-- [ ] **Крок 9: Ручна перевірка**
+- [ ] **Step 9: Check manually**
 
-Запустити `start-flowai.cmd`, відкрити **Файл → Новий**, потім **Settings** і **Files**. Переконатися, що заголовок головного вікна й усіх діалогів темний, а не білий.
+Launch `start-flowai.cmd` and open **File → New**, **Settings** and **Files**. Confirm the main window and each dialog have dark title bars.
 
-- [ ] **Крок 10: Коміт**
+- [ ] **Step 10: Commit**
 
 ```bash
 git add flowai/ui/platform.py flowai/ui/typography.py flowai/ui/assets flowai/app.py flowai/ui/theme.py pyproject.toml tests/test_theme_ui.py
-git commit -m "feat: темна системна шапка вікон і вбудовані шрифти Inter/JetBrains Mono"
+git commit -m "feat: enable dark native title bars and bundle Inter and JetBrains Mono"
 ```
 
 ---
 
-### Задача 13: Дизайн-токени й переписана тема
+### Task 13: Design tokens and a new theme
 
-**Файли:**
-- Створити: `flowai/ui/design.py`
-- Переписати: `flowai/ui/theme.py`
-- Змінити: `flowai/ui/main_window.py:1018`, `1033`; `flowai/ui/workspace_sidebar.py:118`, `157`, `193`; `flowai/ui/attachments.py:34`; `flowai/ui/inspector.py:936-939`
-- Тест: `tests/test_theme_ui.py`
+**Files**
+- Create: `flowai/ui/design.py`
+- Rewrite `flowai/ui/theme.py`.
+- Modify: `flowai/ui/main_window.py:1018`, `1033`; `flowai/ui/workspace_sidebar.py:118`, `157`, `193`; `flowai/ui/attachments.py:34`; `flowai/ui/inspector.py:936-939`
+- Test with `tests/test_theme_ui.py`.
 
-**Інтерфейси:**
-- Виробляє:
-  - `flowai/ui/design.py::COLORS: dict[str, str]` — ключі: `bg`, `surface`, `surface_raised`, `surface_sunken`, `border`, `border_strong`, `text`, `text_muted`, `text_dim`, `accent`, `accent_hover`, `accent_text`, `success`, `danger`, `warning`, `focus`.
+**Interfaces**
+- This task provides the following interfaces.
+  - `flowai/ui/design.py::COLORS: dict[str, str]` defines `bg`, `surface`, `surface_raised`, `surface_sunken`, `border`, `border_strong`, `text`, `text_muted`, `text_dim`, `accent`, `accent_hover`, `accent_text`, `success`, `danger`, `warning` and `focus`.
   - `RADII: dict[str, int]` — `sm=8`, `md=12`, `lg=16`, `pill=999`.
   - `SPACE: dict[str, int]` — `xs=4`, `sm=8`, `md=12`, `lg=16`, `xl=24`.
-  - `TYPE: dict[str, tuple[int, int]]` — назва → `(розмір_px, вага)`: `caption=(11,500)`, `body=(13,400)`, `label=(13,600)`, `title=(15,600)`, `heading=(20,700)`.
+  - `TYPE: dict[str, tuple[int, int]]` maps a name to `(size_px, weight)` with `caption=(11,500)`, `body=(13,400)`, `label=(13,600)`, `title=(15,600)` and `heading=(20,700)`.
   - `DURATION: dict[str, int]` — `fast=120`, `base=180`, `slow=260`.
   - `flowai/ui/theme.py::build_style(ui_family: str, mono_family: str) -> str`.
-- Споживає: `load_fonts` із задачі 12.
+- Use `load_fonts` from task 12.
 
-**Принцип, який робить вигляд сучасним:** ієрархія поверхонь замість плоского тла. `bg` — найтемніше полотно вікна; `surface` — панелі й діалоги; `surface_raised` — картки, спливні меню, поля вводу у фокусі; `surface_sunken` — поля вводу й журнал. Межі низькоконтрастні (різниця зі своєю поверхнею ≤ 12% яскравості), а виділення дає не зміна межі, а окреме фокус-кільце.
+**Surface hierarchy.** Use `bg` for the darkest window background, `surface` for panels and dialogs, `surface_raised` for cards, pop-up menus and focused inputs, and `surface_sunken` for text fields and the log. Keep border brightness within 12% of the surface brightness and indicate focus with a separate ring.
 
-- [ ] **Крок 1: Написати падаючий тест**
+- [ ] **Step 1: Write a failing test**
 
-Додати в `tests/test_theme_ui.py`:
+Add these tests to `tests/test_theme_ui.py`.
 
 ```python
 from flowai.ui.design import COLORS, DURATION, RADII, TYPE
@@ -2639,18 +2639,18 @@ def test_build_style_uses_given_families_and_tokens() -> None:
     assert "border-radius: 12px" in style
 ```
 
-- [ ] **Крок 2: Запустити тест і переконатися, що він падає**
+- [ ] **Step 2: Run the test and confirm it fails**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_theme_ui.py -q`
-Очікується: FAIL — `ModuleNotFoundError: No module named 'flowai.ui.design'`.
+Run: `.venv\Scripts\python -m pytest tests/test_theme_ui.py -q`
+Expected: FAIL — `ModuleNotFoundError: No module named 'flowai.ui.design'`.
 
-- [ ] **Крок 3: Створити `flowai/ui/design.py`**
+- [ ] **Step 3: Create `flowai/ui/design.py`**
 
 ```python
 from __future__ import annotations
 
-# Палітра лишається впізнаваною (темно-синя база, фіолетовий акцент),
-# але отримує ієрархію поверхонь — саме її брак читається як «плоско й старо».
+# Retain the familiar dark blue base and violet accent.
+# Distinguish surfaces by depth to give panels and controls a visual hierarchy.
 COLORS: dict[str, str] = {
     "bg": "#0B1017",
     "surface": "#121A26",
@@ -2674,7 +2674,7 @@ RADII: dict[str, int] = {"sm": 8, "md": 12, "lg": 16, "pill": 999}
 
 SPACE: dict[str, int] = {"xs": 4, "sm": 8, "md": 12, "lg": 16, "xl": 24}
 
-# назва → (розмір у px, вага)
+# Name → (size in px, weight)
 TYPE: dict[str, tuple[int, int]] = {
     "caption": (11, 500),
     "body": (13, 400),
@@ -2690,9 +2690,9 @@ SHADOW_BLUR = 28
 SHADOW_ALPHA = 110
 ```
 
-- [ ] **Крок 4: Переписати `flowai/ui/theme.py`**
+- [ ] **Step 4: Rewrite `flowai/ui/theme.py`**
 
-Замінити вміст файлу на функцію, яка збирає QSS із токенів. Повний QSS має покривати ті самі селектори, що й нинішній `APP_STYLE`, плюс `QTreeWidget`/`QHeaderView` із задачі 2. Скелет:
+Replace the file with a function that builds QSS from tokens. Cover every existing `APP_STYLE` selector plus `QTreeWidget` and `QHeaderView` from task 2. Start with this structure.
 
 ```python
 from __future__ import annotations
@@ -2819,64 +2819,64 @@ QSplitter::handle {{ background: {c["border"]}; }}
 """
 
 
-# Сумісність зі старим ім'ям, доки всі імпорти не переїдуть на build_style.
+# Keep the old name until every import uses build_style.
 APP_STYLE = build_style()
 ```
 
-Стилі кнопок у QSS **не описуються** — кнопки малює власний клас із задачі 14.
+Leave button styles out of QSS. The custom class in task 14 paints them.
 
-- [ ] **Крок 5: Прибрати локальні `setStyleSheet`**
+- [ ] **Step 5: Remove local `setStyleSheet` calls**
 
-Видалити виклики й перенести їхній сенс у тему через `objectName`:
+Replace local calls with theme selectors based on `objectName`.
 
-| Файл і рядок | Що робити |
+| File and line | Change |
 |---|---|
-| `main_window.py:1018` (`node_list`) | видалити виклик, дати `self.node_list.setObjectName("paletteList")` і описати селектор у темі |
-| `main_window.py:1033` (кнопки палітри) | видалити; кнопки стають `AnimatedButton` із задачі 14 |
-| `workspace_sidebar.py:118` (`WorkspaceCard`) | видалити, дати `setObjectName("workspaceCard")` і описати в темі |
-| `workspace_sidebar.py:157` (`status_icon`) | замінити на динамічну властивість `setProperty("state", "running"/"idle"/...)` і селектори `QLabel#workspaceStatus[state="running"]` |
-| `workspace_sidebar.py:193` (`list_widget`) | видалити, покривається селектором `QListWidget` |
-| `attachments.py:34` | замінити на `setObjectName("imagePreview")` і селектор у темі |
-| `inspector.py:936-939` (підсвітка помилки) | замінити на `editor.setProperty("invalid", True/False)` + `style().unpolish/polish` і селектор `QPlainTextEdit[invalid="true"]` |
+| `main_window.py:1018` (`node_list`) | Remove the call, use `self.node_list.setObjectName("paletteList")` and style the selector in the theme. |
+| `main_window.py:1033` (palette buttons) | Remove the call and use `AnimatedButton` from task 14. |
+| `workspace_sidebar.py:118` (`WorkspaceCard`) | Remove the call, apply `setObjectName("workspaceCard")` and style it in the theme. |
+| `workspace_sidebar.py:157` (`status_icon`) | Use the dynamic property `setProperty("state", "running"/"idle"/...)` and selectors such as `QLabel#workspaceStatus[state="running"]`. |
+| `workspace_sidebar.py:193` (`list_widget`) | Remove the call. The `QListWidget` selector covers this list. |
+| `attachments.py:34` | Use `setObjectName("imagePreview")` and a theme selector. |
+| `inspector.py:936-939` (error highlighting) | Use `editor.setProperty("invalid", True/False)`, `style().unpolish/polish` and the `QPlainTextEdit[invalid="true"]` selector. |
 
-- [ ] **Крок 6: Запустити тести**
+- [ ] **Step 6: Run the tests**
 
-Виконати: `.venv\Scripts\python -m pytest tests/ -q`
-Очікується: PASS. Якщо якийсь UI-тест перевіряв старі кольори — оновити очікування на токени з `design.py`, а не навпаки.
+Run: `.venv\Scripts\python -m pytest tests/ -q`
+Tests should pass. For UI tests that check old colors, update the expectations to use the tokens from `design.py`.
 
-- [ ] **Крок 7: Ручна перевірка**
+- [ ] **Step 7: Check manually**
 
-Запустити програму й пройтись по всіх вікнах: жодне не має світлого тла, поля вводу «втоплені», панелі «підняті», радіуси однакові.
+Open every window. Check for dark backgrounds, inset inputs, raised panels and consistent corner radii.
 
-- [ ] **Крок 8: Коміт**
+- [ ] **Step 8: Commit**
 
 ```bash
 git add flowai/ui/design.py flowai/ui/theme.py flowai/ui/main_window.py flowai/ui/workspace_sidebar.py flowai/ui/attachments.py flowai/ui/inspector.py tests/test_theme_ui.py
-git commit -m "feat: дизайн-токени, переписана тема, прибрані локальні стилі"
+git commit -m "feat: build the theme from design tokens and remove local styles"
 ```
 
 ---
 
-### Задача 14: Кнопки трьох рівнів з плавним hover та іконками
+### Task 14: Three levels of buttons with smooth hover transitions and icons
 
-**Файли:**
-- Створити: `flowai/ui/controls.py`
-- Створити: `flowai/ui/assets/icons/` — `play.svg`, `square.svg`, `folder.svg`, `chart.svg`, `settings.svg`, `plus.svg`, `trash.svg`, `sparkles.svg`, `check.svg`, `x.svg`, `refresh.svg`, `external-link.svg`
-- Створити: `flowai/ui/icons.py`
-- Змінити: `flowai/ui/main_window.py:925-983` (`_build_toolbar`), `1002-1061` (`_build_palette`)
-- Тест: `tests/test_theme_ui.py`
+**Files**
+- Create: `flowai/ui/controls.py`
+- Create: `flowai/ui/assets/icons/` — `play.svg`, `square.svg`, `folder.svg`, `chart.svg`, `settings.svg`, `plus.svg`, `trash.svg`, `sparkles.svg`, `check.svg`, `x.svg`, `refresh.svg`, `external-link.svg`
+- Create: `flowai/ui/icons.py`
+- Modify: `flowai/ui/main_window.py:925-983` (`_build_toolbar`), `1002-1061` (`_build_palette`)
+- Test with `tests/test_theme_ui.py`.
 
-**Інтерфейси:**
-- Виробляє:
-  - `flowai/ui/icons.py::icon(name: str, color: str | None = None, size: int = 18) -> QIcon` — рендерить SVG у `QIcon`, підставляючи колір замість `currentColor`.
-  - `flowai/ui/controls.py::AnimatedButton(QToolButton)` — конструктор `AnimatedButton(text: str = "", variant: str = "secondary", icon_name: str = "", parent: QWidget | None = None)`; варіанти: `"primary"`, `"secondary"`, `"ghost"`, `"success"`, `"danger"`. Має Qt-властивість `hover_progress: float` (0…1) і `press_progress: float` (0…1), обидві анімовані `QPropertyAnimation` за `DURATION["fast"]`.
-- Споживає: `COLORS`, `RADII`, `TYPE`, `DURATION`, `CONTROL_HEIGHT` із `design.py`.
+**Interfaces**
+- This task provides the following interfaces.
+  - `flowai/ui/icons.py::icon(name: str, color: str | None = None, size: int = 18) -> QIcon` renders an SVG as a `QIcon`, replacing `currentColor` with the requested color.
+  - `flowai/ui/controls.py::AnimatedButton(QToolButton)` has constructor `AnimatedButton(text: str = "", variant: str = "secondary", icon_name: str = "", parent: QWidget | None = None)` and variants `"primary"`, `"secondary"`, `"ghost"`, `"success"` and `"danger"`. Animate the Qt properties `hover_progress: float` and `press_progress: float` from 0 to 1 with `QPropertyAnimation` over `DURATION["fast"]`.
+- Use `COLORS`, `RADII`, `TYPE`, `DURATION` and `CONTROL_HEIGHT` from `design.py`.
 
-**Чому власний клас, а не QSS.** У Qt Style Sheets немає `transition`, тож `:hover` дає миттєвий стрибок кольору — саме це читається як «дешеві кнопки». Власний `paintEvent` із анімованим прогресом дає плавний перехід і однакову геометрію в усіх вікнах.
+**Why a custom class helps.** Qt Style Sheets lack `transition`, so `:hover` changes colors abruptly. A custom `paintEvent` with animated progress produces a gradual transition and consistent geometry across windows.
 
-- [ ] **Крок 1: Написати падаючий тест**
+- [ ] **Step 1: Write a failing test**
 
-Додати в `tests/test_theme_ui.py`:
+Add these tests to `tests/test_theme_ui.py`.
 
 ```python
 from PySide6.QtCore import QEvent, QPoint
@@ -2904,14 +2904,14 @@ def test_animated_button_animates_hover() -> None:
     button.deleteLater()
 ```
 
-- [ ] **Крок 2: Запустити тест і переконатися, що він падає**
+- [ ] **Step 2: Run the test and confirm it fails**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_theme_ui.py -q`
-Очікується: FAIL — `ModuleNotFoundError: No module named 'flowai.ui.icons'`.
+Run: `.venv\Scripts\python -m pytest tests/test_theme_ui.py -q`
+Expected: FAIL — `ModuleNotFoundError: No module named 'flowai.ui.icons'`.
 
-- [ ] **Крок 3: Покласти іконки**
+- [ ] **Step 3: Add the icons**
 
-Створити файли в `flowai/ui/assets/icons/` за формою Lucide (MIT). Приклад `play.svg`:
+Create Lucide-style files (MIT) under `flowai/ui/assets/icons/`. Use this example for `play.svg`.
 
 ```svg
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
@@ -2919,9 +2919,9 @@ def test_animated_button_animates_hover() -> None:
      stroke-linejoin="round"><polygon points="6 3 20 12 6 21 6 3"/></svg>
 ```
 
-Решта — так само з `stroke="currentColor"`, щоб підфарбовування працювало підстановкою рядка. Додати `flowai/ui/assets/icons/LICENSE.txt` із текстом MIT-ліцензії Lucide.
+Use `stroke="currentColor"` for the other icons so string substitution can tint them. Place the Lucide MIT license in `flowai/ui/assets/icons/LICENSE.txt`.
 
-- [ ] **Крок 4: Створити `flowai/ui/icons.py`**
+- [ ] **Step 4: Create `flowai/ui/icons.py`**
 
 ```python
 from __future__ import annotations
@@ -2940,7 +2940,7 @@ ICONS_DIR = Path(__file__).parent / "assets" / "icons"
 
 @lru_cache(maxsize=256)
 def icon(name: str, color: str | None = None, size: int = 18) -> QIcon:
-    """SVG-іконка, підфарбована кольором теми."""
+    """An SVG icon tinted with the theme color."""
     path = ICONS_DIR / f"{name}.svg"
     if not path.is_file():
         return QIcon()
@@ -2956,7 +2956,7 @@ def icon(name: str, color: str | None = None, size: int = 18) -> QIcon:
     return QIcon(pixmap)
 ```
 
-- [ ] **Крок 5: Створити `flowai/ui/controls.py`**
+- [ ] **Step 5: Create `flowai/ui/controls.py`**
 
 ```python
 from __future__ import annotations
@@ -3016,7 +3016,7 @@ def _blend(start: str, end: str, amount: float) -> QColor:
 
 
 class AnimatedButton(QToolButton):
-    """Кнопка з плавним hover/press — того, чого QSS у Qt дати не може."""
+    """Animate hover and press transitions beyond the capabilities of Qt QSS."""
 
     def __init__(
         self,
@@ -3143,9 +3143,9 @@ class AnimatedButton(QToolButton):
         painter.end()
 ```
 
-- [ ] **Крок 6: Перевести панель інструментів на нові кнопки**
+- [ ] **Step 6: Use the new buttons in the toolbar**
 
-У `_build_toolbar` замінити `toolbar.addAction(...)` + `widgetForAction` на власні віджети, зберігши ті самі `QAction` (щоб гарячі клавіші та наявні тести на `run_action` працювали):
+In `_build_toolbar`, replace `toolbar.addAction(...)` and `widgetForAction` with custom widgets. Keep the existing `QAction` objects for shortcuts and tests of `run_action`.
 
 ```python
         self.run_button = AnimatedButton("Run", variant="success", icon_name="play")
@@ -3169,50 +3169,50 @@ class AnimatedButton(QToolButton):
             toolbar.addWidget(button)
 ```
 
-Кнопку Settings перевести на `AnimatedButton("", variant="ghost", icon_name="settings")` замість намальованої `settings_gear_icon()`; саму функцію `settings_gear_icon` видалити.
+Use `AnimatedButton("", variant="ghost", icon_name="settings")` for Settings in place of `settings_gear_icon()` and delete `settings_gear_icon`.
 
-У `_build_palette` кнопки додавання нод замінити на `AnimatedButton(NODE_LABELS[kind], variant="secondary", icon_name="plus")`, прибравши локальний `setStyleSheet`.
+In `_build_palette`, use `AnimatedButton(NODE_LABELS[kind], variant="secondary", icon_name="plus")` for node buttons and remove the local `setStyleSheet`.
 
-- [ ] **Крок 7: Оновити тести, які лізли в `widgetForAction`**
+- [ ] **Step 7: Update tests that use `widgetForAction`**
 
-Пройтись по `tests/test_workspaces_ui.py` і замінити звернення виду `window.main_toolbar.widgetForAction(window.run_action)` на пряме `window.run_button`.
+In `tests/test_workspaces_ui.py`, replace lookups such as `window.main_toolbar.widgetForAction(window.run_action)` with `window.run_button`.
 
-- [ ] **Крок 8: Прогнати тести й лінтер**
+- [ ] **Step 8: Run the tests and linter**
 
-Виконати: `.venv\Scripts\python -m pytest tests/ -q`
-Очікується: PASS.
-Виконати: `.venv\Scripts\python -m ruff check flowai tests`
-Очікується: `All checks passed!`
+Run: `.venv\Scripts\python -m pytest tests/ -q`
+Expected: PASS.
+Run: `.venv\Scripts\python -m ruff check flowai tests`
+Expected: `All checks passed!`
 
-- [ ] **Крок 9: Коміт**
+- [ ] **Step 9: Commit**
 
 ```bash
 git add flowai/ui/controls.py flowai/ui/icons.py flowai/ui/assets/icons flowai/ui/main_window.py tests/
-git commit -m "feat: анімовані кнопки трьох рівнів з іконками"
+git commit -m "feat: add three levels of animated buttons with icons"
 ```
 
 ---
 
-### Задача 15: Анімації вікон і плавна пульсація замість блимання
+### Task 15: Animate dialogs and smooth the pulse
 
-**Файли:**
-- Створити: `flowai/ui/motion.py`
-- Змінити: `flowai/ui/canvas.py:1049-1055` (таймери), `1340-1390` (`_toggle_blink`, `_sync_running_timer`)
-- Змінити: `flowai/ui/main_window.py`, `flowai/ui/stats_dialog.py`, `flowai/ui/results_dialog.py` (поява вікон)
-- Тест: `tests/test_theme_ui.py`
+**Files**
+- Create: `flowai/ui/motion.py`
+- Modify `flowai/ui/canvas.py:1049-1055` (timers) and `1340-1390` (`_toggle_blink` and `_sync_running_timer`).
+- Modify `flowai/ui/main_window.py`, `flowai/ui/stats_dialog.py` and `flowai/ui/results_dialog.py` to animate window entry.
+- Test with `tests/test_theme_ui.py`.
 
-**Інтерфейси:**
-- Виробляє:
-  - `flowai/ui/motion.py::fade_in(widget: QWidget, duration: int | None = None) -> QPropertyAnimation` — поява вікна: прозорість 0→1 плюс підйом на 8 px.
-  - `flowai/ui/motion.py::AnimatedDialog(QDialog)` — базовий клас діалогу, який анімує появу у `showEvent` і має темну шапку.
-  - `flowai/ui/motion.py::pulse(value: float) -> float` — спільна функція плавної хвилі 0…1.
-- Споживає: `DURATION` із `design.py`.
+**Interfaces**
+- This task provides the following interfaces.
+  - `flowai/ui/motion.py::fade_in(widget: QWidget, duration: int | None = None) -> QPropertyAnimation` fades a window from opacity 0 to 1 and moves it up 8 px.
+  - `flowai/ui/motion.py::AnimatedDialog(QDialog)` is a base class for dialogs with dark title bars and an entrance animation in `showEvent`.
+  - `flowai/ui/motion.py::pulse(value: float) -> float` provides a smooth shared waveform between 0 and 1.
+- Use `DURATION` from `design.py`.
 
-**Що саме прибираємо:** `FlowScene._blink_timer` з інтервалом 550 мс перемикає булеве `_blink` — це різке блимання. Замінюємо на неперервну фазу, яку вже вміє рахувати `NodeItem._running_pulse`, і піднімаємо частоту перемальовки з 10 до 60 fps, але **тільки поки на канвасі є активні ноди** — інакше програма гріє процесор на порожньому Flow.
+**Timer changes.** `FlowScene._blink_timer` toggles `_blink` every 550 ms, producing a sharp blink. Use the continuous phase already available in `NodeItem._running_pulse`. Increase repaint frequency from 10 to 60 fps **only while there are active nodes** to avoid consuming CPU on an idle canvas.
 
-- [ ] **Крок 1: Написати падаючий тест**
+- [ ] **Step 1: Write a failing test**
 
-Додати в `tests/test_theme_ui.py`:
+Add these tests to `tests/test_theme_ui.py`.
 
 ```python
 from flowai.ui.motion import pulse
@@ -3221,19 +3221,19 @@ from flowai.ui.motion import pulse
 def test_pulse_is_continuous_and_bounded() -> None:
     values = [pulse(step / 10) for step in range(30)]
     assert all(0.0 <= value <= 1.0 for value in values)
-    # Плавність: сусідні значення не стрибають більш ніж на 0.35
+    # Smoothness: adjacent samples should differ by at most 0.35.
     assert all(
         abs(second - first) < 0.35 for first, second in zip(values, values[1:])
     )
 ```
 
-Додати в `tests/test_workspaces_ui.py`:
+Add the following to `tests/test_workspaces_ui.py`.
 
 ```python
 def test_canvas_uses_high_fps_only_while_running() -> None:
     application()
     scene = FlowScene()
-    workflow = Workflow(name="Тест")
+    workflow = Workflow(name="Test")
     node = FlowNode.create("executor")
     workflow.nodes = [node]
     scene.set_workflow(workflow)
@@ -3245,12 +3245,12 @@ def test_canvas_uses_high_fps_only_while_running() -> None:
     assert not scene._running_timer.isActive()
 ```
 
-- [ ] **Крок 2: Запустити тести і переконатися, що вони падають**
+- [ ] **Step 2: Run the tests and confirm they fail**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_theme_ui.py tests/test_workspaces_ui.py -k "pulse or high_fps" -q`
-Очікується: FAIL — `ModuleNotFoundError: No module named 'flowai.ui.motion'`.
+Run: `.venv\Scripts\python -m pytest tests/test_theme_ui.py tests/test_workspaces_ui.py -k "pulse or high_fps" -q`
+Expected: FAIL — `ModuleNotFoundError: No module named 'flowai.ui.motion'`.
 
-- [ ] **Крок 3: Створити `flowai/ui/motion.py`**
+- [ ] **Step 3: Create `flowai/ui/motion.py`**
 
 ```python
 from __future__ import annotations
@@ -3274,13 +3274,13 @@ RISE_PIXELS = 8
 
 
 def pulse(moment: float | None = None) -> float:
-    """Плавна хвиля 0…1 з періодом 1,6 с — спільна для нод і живого рядка."""
+    """Return a smooth 0–1 wave with a 1.6 s period for nodes and the live row."""
     value = time.monotonic() if moment is None else moment
     return (math.sin(value * math.tau / PULSE_PERIOD) + 1.0) / 2.0
 
 
 def fade_in(widget: QWidget, duration: int | None = None) -> QParallelAnimationGroup:
-    """Поява вікна: прозорість 0→1 і підйом на 8 px."""
+    """Fade a window from opacity 0 to 1 and move it up 8 px."""
     span = duration or DURATION["base"]
     effect = QGraphicsOpacityEffect(widget)
     widget.setGraphicsEffect(effect)
@@ -3309,7 +3309,7 @@ def fade_in(widget: QWidget, duration: int | None = None) -> QParallelAnimationG
 
 
 class AnimatedDialog(QDialog):
-    """Діалог, який з'являється плавно, а не вистрибує."""
+    """A dialog with a smooth entrance."""
 
     def showEvent(self, event: object) -> None:
         super().showEvent(event)
@@ -3318,54 +3318,54 @@ class AnimatedDialog(QDialog):
             fade_in(self)
 ```
 
-- [ ] **Крок 4: Замінити блимання на пульсацію**
+- [ ] **Step 4: Replace blinking with a continuous pulse**
 
-У `flowai/ui/canvas.py`:
-- видалити `self._blink_timer` разом із методом `_toggle_blink` і всіма його викликами;
-- інтервал `self._running_timer` змінити на `16` (60 fps);
-- у `_sync_running_timer` умову запуску розширити так, щоб таймер працював, коли є хоч одна нода зі статусом `running`, нода з активним завданням або нода в стані `attention`;
-- у `NodeItem._running_pulse` викинути власну реалізацію і викликати `from .motion import pulse` — щоб пульс ноди, живого рядка й ребра був синхронним;
-- місця, які раніше читали `_blink`, перевести на `pulse()`: замість двох станів кольору використати `_blend_color(base, highlight, pulse())`.
+Update `flowai/ui/canvas.py` as follows.
+- Remove `self._blink_timer`, the `_toggle_blink` method and all its callers.
+- Set the `self._running_timer` interval to `16` ms (60 fps).
+- In `_sync_running_timer`, start the timer if any node is `running`, has an active task or needs `attention`.
+- Use `from .motion import pulse` in `NodeItem._running_pulse` to synchronize the pulse of the node, live row and edge.
+- Replace reads of `_blink` with `pulse()` and blend colors with `_blend_color(base, highlight, pulse())`.
 
-- [ ] **Крок 5: Перевести діалоги на `AnimatedDialog`**
+- [ ] **Step 5: Adopt `AnimatedDialog` in dialogs**
 
-Змінити базовий клас на `AnimatedDialog` у: `GeneratedFilesDialog`, `ResultLimitDialog`, `ResultConfirmationDialog`, `WorkflowSettingsDialog` (`main_window.py`), `StatsDialog`, `ResultsDialog`, `FullScreenTextEditorDialog` (`inspector.py`), `ImagePreviewDialog` (`attachments.py`), `ChatGPTLoginDialog` (`login_dialog.py`).
+Use `AnimatedDialog` as the base for `GeneratedFilesDialog`, `ResultLimitDialog`, `ResultConfirmationDialog`, `WorkflowSettingsDialog` (`main_window.py`), `StatsDialog`, `ResultsDialog`, `FullScreenTextEditorDialog` (`inspector.py`), `ImagePreviewDialog` (`attachments.py`) and `ChatGPTLoginDialog` (`login_dialog.py`).
 
-- [ ] **Крок 6: Прогнати тести**
+- [ ] **Step 6: Run the test suite**
 
-Виконати: `.venv\Scripts\python -m pytest tests/ -q`
-Очікується: PASS.
+Run: `.venv\Scripts\python -m pytest tests/ -q`
+Expected: PASS.
 
-- [ ] **Крок 7: Ручна перевірка навантаження**
+- [ ] **Step 7: Check CPU usage manually**
 
-Запустити програму на порожньому Flow, відкрити Диспетчер задач: споживання CPU процесом має бути близьким до нуля в спокої (таймер 60 fps не має працювати без активних нод). Запустити Flow — під час роботи ноди пульсація має бути плавною, без сходинок.
+Launch FlowAI with an empty Flow. In Task Manager, verify that idle CPU usage is near zero and the 60 fps timer stops without active nodes. Start a Flow and check that active nodes pulse smoothly.
 
-- [ ] **Крок 8: Коміт**
+- [ ] **Step 8: Commit**
 
 ```bash
 git add flowai/ui/motion.py flowai/ui/canvas.py flowai/ui/main_window.py flowai/ui/inspector.py flowai/ui/attachments.py flowai/ui/login_dialog.py flowai/ui/stats_dialog.py flowai/ui/results_dialog.py tests/
-git commit -m "feat: плавна пульсація замість блимання і анімована поява вікон"
+git commit -m "feat: smooth the running pulse and animate window entry"
 ```
 
 ---
 
-### Задача 16: Канвас під нову палітру і біжучий пунктир по активному ребру
+### Task 16: Apply the new canvas palette and animate dashes on active edges
 
-**Файли:**
-- Змінити: `flowai/ui/canvas.py:403-501` (`NodeItem.paint`), `862-940` (`EdgeItem`)
-- Тест: `tests/test_workspaces_ui.py`
+**Files**
+- Modify: `flowai/ui/canvas.py:403-501` (`NodeItem.paint`), `862-940` (`EdgeItem`)
+- Test with `tests/test_workspaces_ui.py`.
 
-**Інтерфейси:**
-- Виробляє: `EdgeItem.set_active(active: bool) -> None` — вмикає анімований пунктир; `FlowScene.set_active_edge(edge_id: str) -> None`.
-- Споживає: `pulse` із `motion.py`, токени з `design.py`.
+**Interfaces**
+- Use `EdgeItem.set_active(active: bool) -> None` to toggle moving dashes and expose `FlowScene.set_active_edge(edge_id: str) -> None`.
+- Use `pulse` from `motion.py` and the tokens from `design.py`.
 
-- [ ] **Крок 1: Написати падаючий тест**
+- [ ] **Step 1: Write a failing test**
 
 ```python
 def test_active_edge_animates_dashes() -> None:
     application()
     scene = FlowScene()
-    workflow = Workflow(name="Тест")
+    workflow = Workflow(name="Test")
     first = FlowNode.create("executor")
     second = FlowNode.create("task_reviewer")
     edge = FlowEdge.create(first.id, second.id)
@@ -3379,14 +3379,14 @@ def test_active_edge_animates_dashes() -> None:
     assert scene._running_timer.isActive()
 ```
 
-- [ ] **Крок 2: Запустити тест і переконатися, що він падає**
+- [ ] **Step 2: Run the test and confirm it fails**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_workspaces_ui.py::test_active_edge_animates_dashes -q`
-Очікується: FAIL — `AttributeError: 'EdgeItem' object has no attribute 'is_active'`.
+Run: `.venv\Scripts\python -m pytest tests/test_workspaces_ui.py::test_active_edge_animates_dashes -q`
+Expected: FAIL — `AttributeError: 'EdgeItem' object has no attribute 'is_active'`.
 
-- [ ] **Крок 3: Анімований пунктир на ребрі**
+- [ ] **Step 3: Animate dashes on edges**
 
-У `flowai/ui/canvas.py` у `EdgeItem.__init__` додати `self.is_active = False`, метод:
+In `flowai/ui/canvas.py`, add `self.is_active = False` in `EdgeItem.__init__` and define this method.
 
 ```python
     def set_active(self, active: bool) -> None:
@@ -3395,19 +3395,19 @@ def test_active_edge_animates_dashes() -> None:
             self.update()
 ```
 
-У `EdgeItem.paint` перед відмальовкою лінії:
+In `EdgeItem.paint`, add this before drawing the line.
 
 ```python
         if self.is_active:
             pen = QPen(self._color().lighter(130), 2.6)
             pen.setStyle(Qt.PenStyle.CustomDashLine)
             pen.setDashPattern([6, 5])
-            # Зсув візерунка робить пунктир «біжучим» уздовж маршруту.
+            # Offset the pattern to move the dashes along the route.
             pen.setDashOffset((time.monotonic() * 14) % 11)
             painter.setPen(pen)
 ```
 
-У `FlowScene` додати:
+Add the following to `FlowScene`.
 
 ```python
     def set_active_edge(self, edge_id: str) -> None:
@@ -3416,63 +3416,63 @@ def test_active_edge_animates_dashes() -> None:
         self._sync_running_timer()
 ```
 
-і врахувати активні ребра в умові `_sync_running_timer`, щоб таймер 60 fps не вимикався, поки біжить пунктир. У `_update_running_nodes` додати виклик `item.update()` для активних ребер.
+Include active edges in `_sync_running_timer` to keep the 60 fps timer running while dashes move. In `_update_running_nodes`, call `item.update()` on active edges.
 
-- [ ] **Крок 4: Підсвітити маршрут під час виконання**
+- [ ] **Step 4: Highlight the route during execution**
 
-У `flowai/ui/main_window.py` у `_handle_run_event` при `node_started` знайти ребро, яким прийшли дані, і зробити його активним: серед `workflow.incoming(node_id)` взяти те, чиє джерело завершилось останнім (за `session.node_statuses`), і викликати `self.scene.set_active_edge(edge.id)`. При `run_finished`, `run_failed`, `run_cancelled` викликати `self.scene.set_active_edge("")`.
+In `flowai/ui/main_window.py`, have `_handle_run_event` handle `node_started` by selecting the edge in `workflow.incoming(node_id)` whose source finished most recently, using `session.node_statuses`. Call `self.scene.set_active_edge(edge.id)`. On `run_finished`, `run_failed` or `run_cancelled`, call `self.scene.set_active_edge("")`.
 
-- [ ] **Крок 5: Ноди під нову палітру**
+- [ ] **Step 5: Apply the palette to nodes**
 
-У `NodeItem.paint` замінити захардкожені кольори тла й межі на токени: тло — `COLORS["surface_raised"]`, межа — `COLORS["border"]`, у стані `running` — `_blend_color(COLORS["border"], NODE_COLORS[kind], pulse())`, радіус скруглення підняти з поточного до `RADII["md"]`, під ноду додати м'яку тінь через `QGraphicsDropShadowEffect` із `SHADOW_BLUR` і `SHADOW_ALPHA`. Кольори самих типів нод (`NODE_COLORS`) не чіпати — вони лишаються впізнаваними.
+In `NodeItem.paint`, use `COLORS["surface_raised"]` for the background and `COLORS["border"]` for the border. In the `running` state, use `_blend_color(COLORS["border"], NODE_COLORS[kind], pulse())`. Increase the corner radius to `RADII["md"]` and add a soft `QGraphicsDropShadowEffect` with `SHADOW_BLUR` and `SHADOW_ALPHA`. Keep the familiar `NODE_COLORS` palette for node types.
 
-- [ ] **Крок 6: Прогнати тести й лінтер**
+- [ ] **Step 6: Run the tests and linter**
 
-Виконати: `.venv\Scripts\python -m pytest tests/ -q`
-Очікується: PASS.
-Виконати: `.venv\Scripts\python -m ruff check flowai tests`
-Очікується: `All checks passed!`
+Run: `.venv\Scripts\python -m pytest tests/ -q`
+Expected: PASS.
+Run: `.venv\Scripts\python -m ruff check flowai tests`
+Expected: `All checks passed!`
 
-- [ ] **Крок 7: Документація**
+- [ ] **Step 7: Documentation**
 
-У `README.md` додати короткий розділ:
+Add this section to `README.md`.
 
 ```markdown
-## Вигляд
+## View
 
-FlowAI використовує єдину темну дизайн-систему: вбудовані шрифти Inter та
-JetBrains Mono, темну системну шапку вікон, три рівні кнопок і плавні
-переходи. Під час виконання активна нода м'яко пульсує, а маршрут, яким
-зараз ідуть дані, підсвічується біжучим пунктиром.
+FlowAI uses a consistent dark theme with bundled Inter and JetBrains Mono
+fonts, native dark title bars, three levels of buttons and smooth
+transitions. Active nodes pulse gently while moving dashes highlight
+the path the data is taking.
 ```
 
-- [ ] **Крок 8: Коміт**
+- [ ] **Step 8: Commit**
 
 ```bash
 git add flowai/ui/canvas.py flowai/ui/main_window.py README.md tests/
-git commit -m "feat: канвас під нову палітру і біжучий пунктир активного маршруту"
+git commit -m "feat: update the canvas palette and animate active routes"
 ```
 
 ---
 
-# ФАЗА 4 — Правка 2: живі дії агента та інтерактивні файли в чаті
+# PHASE 4 — Change 2. Show live agent actions and interactive files in chat
 
-### Задача 17: Стрим ходу агента замість очікування результату
+### Task 17: Stream agent activity during a turn
 
-**Файли:**
-- Змінити: `flowai/codex_adapter.py` (`run_agent`)
-- Змінити: `flowai/engine.py` (`_execute_agent` — прокинути колбек)
-- Тест: `tests/test_core.py`
+**Files**
+- Modify: `flowai/codex_adapter.py` (`run_agent`)
+- Modify `flowai/engine.py` to pass the callback through `_execute_agent`.
+- Test with `tests/test_core.py`.
 
-**Інтерфейси:**
-- Виробляє: `CodexAdapter.run_agent(..., on_activity: Callable[[dict[str, Any]], None] | None = None)`. Колбек отримує словники виду `{"kind": str, "summary": str, "paths": list[str], "phase": "started"|"completed"}`. Рушій перетворює їх на подію `agent_activity` із полями `node_id`, `node_title`, `kind`, `message`, `paths`.
-- Споживає: `TurnHandle.stream()` із SDK; `agent_run_from_turn` і `usage_from_turn` із задач 1 і 4.
+**Interfaces**
+- Expose `CodexAdapter.run_agent(..., on_activity: Callable[[dict[str, Any]], None] | None = None)`. Each callback receives a dictionary of the form `{"kind": str, "summary": str, "paths": list[str], "phase": "started"|"completed"}`. The engine converts it to an `agent_activity` event with `node_id`, `node_title`, `kind`, `message` and `paths`.
+- Use `TurnHandle.stream()` from the SDK and `agent_run_from_turn` and `usage_from_turn` from tasks 1 and 4.
 
-**Чому це можливо.** `TurnHandle.run()` у SDK — це просто `_collect_turn_result(self.stream(), ...)`. Ми робимо той самий збір, але дорогою віддаємо кожен `ItemCompletedNotification` назовні. Нічого приватного не використовуємо: `stream()` — публічний метод.
+**How it works.** The SDK implements `TurnHandle.run()` through `_collect_turn_result(self.stream(), ...)`. Collect the same result while forwarding each `ItemCompletedNotification`. The stream comes from the public `stream()` method.
 
-- [ ] **Крок 1: Написати падаючий тест**
+- [ ] **Step 1: Write a failing test**
 
-Додати в `tests/test_core.py`:
+Add the following to `tests/test_core.py`.
 
 ```python
 def test_stream_activity_reaches_engine(tmp_path: Path) -> None:
@@ -3483,37 +3483,37 @@ def test_stream_activity_reaches_engine(tmp_path: Path) -> None:
     )
     runner.run()
     activity = [item for item in events if item["type"] == "agent_activity"]
-    assert activity, "Рушій має емітити хід агента"
+    assert activity, "The engine must emit an agent turn"
     assert activity[0]["node_id"]
     assert activity[0]["message"]
 ```
 
-Щоб тест не залежав від мережі, у `codex_adapter._fake_run` додати виклик колбека:
+Call the callback in `codex_adapter._fake_run` to keep the test independent of the network.
 
 ```python
         if on_activity is not None:
             on_activity(
                 {
                     "kind": "fake",
-                    "summary": "Тестовий крок",
+                    "summary": "Test step",
                     "paths": [],
                     "phase": "completed",
                 }
             )
 ```
 
-- [ ] **Крок 2: Запустити тест і переконатися, що він падає**
+- [ ] **Step 2: Run the test and confirm it fails**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_core.py::test_stream_activity_reaches_engine -q`
-Очікується: FAIL — `TypeError: _fake_run() got an unexpected keyword argument 'on_activity'`.
+Run: `.venv\Scripts\python -m pytest tests/test_core.py::test_stream_activity_reaches_engine -q`
+Expected: FAIL — `TypeError: _fake_run() got an unexpected keyword argument 'on_activity'`.
 
-- [ ] **Крок 3: Перевести `run_agent` на стрим**
+- [ ] **Step 3: Use streaming in `run_agent`**
 
-У `flowai/codex_adapter.py` додати розбір айтемів на шляхи:
+In `flowai/codex_adapter.py`, parse file paths from each item.
 
 ```python
 def paths_from_item(data: dict[str, Any]) -> list[str]:
-    """Витягти шляхи файлів, яких торкнувся агент, із одного айтема."""
+    """Extract file paths touched by the agent from one item."""
     found: list[str] = []
     changes = data.get("changes")
     if isinstance(changes, list):
@@ -3531,7 +3531,7 @@ def paths_from_item(data: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(found))
 ```
 
-У сигнатуру `run_agent` додати параметр `on_activity: Callable[[dict[str, Any]], None] | None = None` і замінити блок запуску ходу:
+Add `on_activity: Callable[[dict[str, Any]], None] | None = None` to the `run_agent` signature and replace the turn execution block.
 
 ```python
         start_turn = getattr(thread, "turn", None)
@@ -3550,14 +3550,14 @@ def paths_from_item(data: dict[str, Any]) -> list[str]:
         return agent_run_from_turn(result, str(getattr(thread, "id", "") or ""))
 ```
 
-і додати метод, який повторює збір SDK, віддаючи кроки назовні:
+Add a method that collects the SDK result and forwards each step.
 
 ```python
     def _consume_turn(
         self, turn: Any, on_activity: Callable[[dict[str, Any]], None] | None
     ) -> Any:
-        """Прочитати потік ходу, віддаючи кожен крок назовні наживо."""
-        from openai_codex._run import TurnResult  # локально: SDK може бути відсутнім
+        """Read a turn stream and report each step as it arrives."""
+        from openai_codex._run import TurnResult  # Local import because the SDK is optional.
 
         stream = turn.stream()
         items: list[Any] = []
@@ -3599,7 +3599,7 @@ def paths_from_item(data: dict[str, Any]) -> list[str]:
         finally:
             stream.close()
         if completed is None:
-            raise CodexUnavailable("Хід завершився без події turn/completed")
+            raise CodexUnavailable("The turn ended without a turn/completed event")
         turn_data = completed.turn
         return TurnResult(
             id=turn_data.id,
@@ -3614,20 +3614,20 @@ def paths_from_item(data: dict[str, Any]) -> list[str]:
         )
 ```
 
-де `_final_response` — локальна копія логіки SDK: останній `AgentMessageThreadItem` із фазою `final_answer`, інакше останній без фази.
+Here `_final_response` mirrors SDK logic. Use the last `AgentMessageThreadItem` with phase `final_answer`, falling back to the last message without a phase.
 
-**Важливо:** статус `failed` тепер не піднімає винятку сам (це робив `_raise_for_failed_turn` усередині `run()`), тож у `agent_run_from_turn` додати перевірку й для нього:
+**Important.** A `failed` status no longer raises automatically. Previously `_raise_for_failed_turn` handled this within `run()`. Add a check to `agent_run_from_turn`.
 
 ```python
     if status_value == "failed":
         error = getattr(result, "error", None)
-        message = str(getattr(error, "message", "") or "Хід агента завершився помилкою")
+        message = str(getattr(error, "message", "") or "The agent turn failed")
         raise CodexUnavailable(message)
 ```
 
-- [ ] **Крок 4: Прокинути колбек у рушій**
+- [ ] **Step 4: Pass the callback through the engine**
 
-У `flowai/engine.py` у `_execute_agent` перед викликом `codex.run_agent(...)` створити колбек і передати його:
+In `flowai/engine.py`, define the callback in `_execute_agent` and pass it to `codex.run_agent(...)`.
 
 ```python
         def report(activity: dict[str, Any]) -> None:
@@ -3646,45 +3646,45 @@ def paths_from_item(data: dict[str, Any]) -> list[str]:
         run = codex.run_agent(..., on_activity=report)
 ```
 
-- [ ] **Крок 5: Запустити тести**
+- [ ] **Step 5: Run the tests**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_core.py -q`
-Очікується: PASS.
+Run: `.venv\Scripts\python -m pytest tests/test_core.py -q`
+Expected: PASS.
 
-- [ ] **Крок 6: Ручна перевірка на живому Codex**
+- [ ] **Step 6: Check manually with live Codex**
 
-Запустити реальний Flow і переконатися, що в журналі з'являються рядки дій **під час** роботи ноди, а не після її завершення.
+Run a real Flow and confirm action entries appear in the log **during** node execution.
 
-- [ ] **Крок 7: Коміт**
+- [ ] **Step 7: Commit**
 
 ```bash
 git add flowai/codex_adapter.py flowai/engine.py tests/test_core.py
-git commit -m "feat: живий стрим кроків агента з Codex SDK"
+git commit -m "feat: stream live agent activity from the Codex SDK"
 ```
 
 ---
 
-### Задача 18: Інтерактивні шляхи — відкриття, Провідник, копіювання
+### Task 18: Interactive paths — Open files, reveal them in Explorer and copy them
 
-**Файли:**
-- Створити: `flowai/ui/paths.py`
-- Змінити: `flowai/ui/main_window.py` (`GeneratedFilesDialog` — контекстне меню), `flowai/ui/results_dialog.py`
-- Тест: `tests/test_paths_ui.py`
+**Files**
+- Create: `flowai/ui/paths.py`
+- Modify `flowai/ui/main_window.py` (context menu in `GeneratedFilesDialog`) and `flowai/ui/results_dialog.py`.
+- Test with `tests/test_paths_ui.py`.
 
-**Інтерфейси:**
-- Виробляє:
-  - `open_file(path: str) -> bool` — відкрити файл програмою за замовчуванням.
-  - `reveal_in_explorer(path: str) -> bool` — відкрити Провідник із **виділеним** файлом.
-  - `copy_path(path: str) -> None` — покласти шлях у буфер обміну.
-  - `copy_image(path: str) -> bool` — покласти саму картинку у буфер обміну.
-  - `path_menu(path: str, parent: QWidget | None = None) -> QMenu` — готове контекстне меню у стилі Windows.
-- Споживає: іконки `folder`, `external-link` із задачі 14.
+**Interfaces**
+- This task provides the following interfaces.
+  - `open_file(path: str) -> bool` opens the file with its default application.
+  - `reveal_in_explorer(path: str) -> bool` opens Explorer with the file **selected**.
+  - `copy_path(path: str) -> None` copies the path to the clipboard.
+  - `copy_image(path: str) -> bool` copies the image itself to the clipboard.
+  - `path_menu(path: str, parent: QWidget | None = None) -> QMenu` builds a Windows-style context menu.
+- Use the `folder` and `external-link` icons from task 14.
 
-**Тонкість Windows:** `explorer /select,"шлях"` повертає код виходу 1 навіть за успіху, тож на результат `subprocess` покладатися не можна. Прапорець `CREATE_NO_WINDOW` обов'язковий, інакше блимає консоль.
+**Windows behavior.** `explorer /select,"path"` can return 1 on success. Avoid relying on the `subprocess` exit code. Set `CREATE_NO_WINDOW` to prevent a console from flashing.
 
-- [ ] **Крок 1: Написати падаючий тест**
+- [ ] **Step 1: Write a failing test**
 
-Створити `tests/test_paths_ui.py`:
+Create `tests/test_paths_ui.py` with the following tests.
 
 ```python
 from __future__ import annotations
@@ -3707,7 +3707,7 @@ def application() -> QApplication:
 def test_copy_path_puts_text_in_clipboard(tmp_path: Path) -> None:
     application()
     target = tmp_path / "file.txt"
-    target.write_text("дані", encoding="utf-8")
+    target.write_text("data", encoding="utf-8")
     copy_path(str(target))
     assert QGuiApplication.clipboard().text() == str(target)
 
@@ -3718,18 +3718,18 @@ def test_path_menu_has_expected_actions(tmp_path: Path) -> None:
     image.write_bytes(b"")
     menu = path_menu(str(image))
     titles = [action.text() for action in menu.actions() if action.text()]
-    assert "Відкрити" in titles
-    assert "Показати в Провіднику" in titles
-    assert "Копіювати шлях" in titles
-    assert "Копіювати картинку" in titles
+    assert "Open" in titles
+    assert "Show in File Explorer" in titles
+    assert "Copy path" in titles
+    assert "Copy image" in titles
 ```
 
-- [ ] **Крок 2: Запустити тест і переконатися, що він падає**
+- [ ] **Step 2: Run the test and confirm it fails**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_paths_ui.py -q`
-Очікується: FAIL — `ModuleNotFoundError: No module named 'flowai.ui.paths'`.
+Run: `.venv\Scripts\python -m pytest tests/test_paths_ui.py -q`
+Expected: FAIL — `ModuleNotFoundError: No module named 'flowai.ui.paths'`.
 
-- [ ] **Крок 3: Створити `flowai/ui/paths.py`**
+- [ ] **Step 3: Create `flowai/ui/paths.py`**
 
 ```python
 from __future__ import annotations
@@ -3761,19 +3761,19 @@ def open_file(path: str) -> bool:
 
 
 def reveal_in_explorer(path: str) -> bool:
-    """Відкрити папку файлу з виділеним файлом."""
+    """Open the parent folder with the file selected."""
     target = Path(path)
     if not target.exists():
         return False
     if sys.platform == "win32":
         try:
-            # explorer повертає 1 навіть за успіху — код виходу не перевіряємо.
+            # Explorer can return 1 on success. Ignore the exit code.
             subprocess.Popen(
                 ["explorer", f"/select,{target}"],
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
         except OSError:
-            LOGGER.warning("Не вдалося відкрити Провідник для %s", target)
+            LOGGER.warning("Could not open File Explorer for %s", target)
             return False
         return True
     return QDesktopServices.openUrl(QUrl.fromLocalFile(str(target.parent)))
@@ -3792,44 +3792,44 @@ def copy_image(path: str) -> bool:
 
 
 def path_menu(path: str, parent: QWidget | None = None) -> QMenu:
-    """Контекстне меню для будь-якого шляху у стилі Windows."""
+    """Build a Windows-style context menu for a path."""
     menu = QMenu(parent)
     exists = Path(path).exists()
 
-    open_action = QAction(icon("external-link"), "Відкрити", menu)
+    open_action = QAction(icon("external-link"), "Open", menu)
     open_action.setEnabled(exists)
     open_action.triggered.connect(lambda: open_file(path))
     menu.addAction(open_action)
 
-    reveal_action = QAction(icon("folder"), "Показати в Провіднику", menu)
+    reveal_action = QAction(icon("folder"), "Show in File Explorer", menu)
     reveal_action.setEnabled(exists)
     reveal_action.triggered.connect(lambda: reveal_in_explorer(path))
     menu.addAction(reveal_action)
 
     menu.addSeparator()
 
-    copy_action = QAction("Копіювати шлях", menu)
+    copy_action = QAction("Copy path", menu)
     copy_action.triggered.connect(lambda: copy_path(path))
     menu.addAction(copy_action)
 
     if is_image(path):
-        image_action = QAction("Копіювати картинку", menu)
+        image_action = QAction("Copy image", menu)
         image_action.setEnabled(exists)
         image_action.triggered.connect(lambda: copy_image(path))
         menu.addAction(image_action)
     return menu
 ```
 
-- [ ] **Крок 4: Підключити меню у вікнах Files і Результати**
+- [ ] **Step 4: Add the menu to Files and Results**
 
-У `GeneratedFilesDialog.__init__` і `ResultsDialog.__init__` додати:
+In `GeneratedFilesDialog.__init__` and `ResultsDialog.__init__`, add the following.
 
 ```python
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._context_menu)
 ```
 
-і метод в обох класах:
+Add this method to both classes.
 
 ```python
     def _context_menu(self, position: QPoint) -> None:
@@ -3842,47 +3842,47 @@ def path_menu(path: str, parent: QWidget | None = None) -> QMenu:
         path_menu(raw_path, self).exec(self.tree.viewport().mapToGlobal(position))
 ```
 
-(у `ResultsDialog` дерево називається `self.files` — підставити відповідне ім'я).
+Use `self.files` for the tree in `ResultsDialog`.
 
-- [ ] **Крок 5: Прогнати тести**
+- [ ] **Step 5: Run the test suite**
 
-Виконати: `.venv\Scripts\python -m pytest tests/ -q`
-Очікується: PASS.
+Run: `.venv\Scripts\python -m pytest tests/ -q`
+Expected: PASS.
 
-- [ ] **Крок 6: Коміт**
+- [ ] **Step 6: Commit**
 
 ```bash
 git add flowai/ui/paths.py flowai/ui/main_window.py flowai/ui/results_dialog.py tests/test_paths_ui.py
-git commit -m "feat: контекстне меню для шляхів з показом у Провіднику"
+git commit -m "feat: add file context menus with a Show in Explorer action"
 ```
 
 ---
 
-### Задача 19: Панель журналу — чат із живим рядком, посиланнями й картинками
+### Task 19: Log panel — Live activity, links and images in chat
 
-**Файли:**
-- Створити: `flowai/ui/log_panel.py`
-- Змінити: `flowai/ui/main_window.py:855-865` (створення `log_view`), `1076-1099` (`_build_log`), `2559-2641` (рендер журналу)
-- Тест: `tests/test_log_panel_ui.py`
+**Files**
+- Create: `flowai/ui/log_panel.py`
+- Modify `flowai/ui/main_window.py:855-865` (creation of `log_view`), `1076-1099` (`_build_log`) and `2559-2641` (log rendering).
+- Test with `tests/test_log_panel_ui.py`.
 
-**Інтерфейси:**
-- Виробляє: `LogPanel(QWidget)` із методами:
-  - `append_entry(entry: dict[str, Any]) -> None` — `entry` має ключі `timestamp`, `text`, `color`, `file_paths`, необов'язково `image_paths`.
+**Interfaces**
+- Provide `LogPanel(QWidget)` with these members.
+  - `append_entry(entry: dict[str, Any]) -> None` accepts an `entry` with keys `timestamp`, `text`, `color`, `file_paths` and optional `image_paths`.
   - `render_entries(entries: list[dict[str, Any]]) -> None`
   - `clear() -> None`
-  - `set_activity(text: str, color: str) -> None` — оновити живий рядок; порожній текст ховає його.
-  - публічний атрибут `view: QTextBrowser`.
-- Споживає: `path_menu`, `open_file` із задачі 18; `pulse`, `DURATION` із задач 15 і 13.
+  - `set_activity(text: str, color: str) -> None` updates the activity row. Empty text hides it.
+  - Expose `view: QTextBrowser` as a public attribute.
+- Use `path_menu` and `open_file` from task 18, and `pulse` and `DURATION` from tasks 15 and 13.
 
-**Ключові рішення реалізації:**
-- Шляхи вставляються як анкори `<a href="flowai-file:///абсолютний/шлях">`; `setOpenLinks(False)` + `anchorClicked` дає ЛКМ-відкриття, а `anchorAt(pos)` у `contextMenuEvent` — ПКМ-меню.
-- Картинки вставляються через `document().addResource(QTextDocument.ImageResource, ...)` із масштабуванням до висоти 120 px, і кожна обгортається в той самий анкор — щоб ПКМ на картинці давав те саме меню.
-- Живий рядок — окремий `QLabel` під журналом із `QGraphicsOpacityEffect`, прозорість якого веде `QPropertyAnimation` у циклі 0.55↔1.0 за `DURATION["slow"]`, `QEasingCurve.InOutSine`. Це і є «легенько мигати та плавно», і воно не змушує перемальовувати документ.
-- Оновлення живого рядка **обмежене 10 разами на секунду**: подія `agent_activity` кладеться в поле, а `QTimer` на 100 мс переносить його в підпис. Без цього швидкий стрим дельт заб'є цикл подій UI.
+**Implementation decisions**
+- Insert paths as anchors such as `<a href="flowai-file:///absolute/path">`. Combine `setOpenLinks(False)` and `anchorClicked` to open on left-click. Use `anchorAt(pos)` in `contextMenuEvent` for a right-click menu.
+- Insert images via `document().addResource(QTextDocument.ImageResource, ...)`, scale them to 120 px high and wrap each in the same anchor for the same context menu.
+- Place a separate `QLabel` below the log. Animate its `QGraphicsOpacityEffect` with `QPropertyAnimation` in a loop from 0.55 to 1.0 and back using `DURATION["slow"]` and `QEasingCurve.InOutSine`. This gives the activity row a gentle pulse without repainting the document.
+- Limit updates to **10 per second**. Store each `agent_activity` event in a field and use a 100 ms `QTimer` to update the label. This prevents a fast stream of deltas from overwhelming the UI event loop.
 
-- [ ] **Крок 1: Написати падаючий тест**
+- [ ] **Step 1: Write a failing test**
 
-Створити `tests/test_log_panel_ui.py`:
+Create `tests/test_log_panel_ui.py` with the following tests.
 
 ```python
 from __future__ import annotations
@@ -3903,13 +3903,13 @@ def application() -> QApplication:
 
 def test_paths_become_clickable_anchors(tmp_path: Path) -> None:
     application()
-    target = tmp_path / "звіт.md"
-    target.write_text("дані", encoding="utf-8")
+    target = tmp_path / "report-Ω.md"
+    target.write_text("data", encoding="utf-8")
     panel = LogPanel()
     panel.append_entry(
         {
             "timestamp": "12:00:00",
-            "text": f"Готово: {target}",
+            "text": f"Done: {target}",
             "color": "#7C3AED",
             "file_paths": [str(target)],
         }
@@ -3923,7 +3923,7 @@ def test_activity_line_shows_and_hides() -> None:
     application()
     panel = LogPanel()
     assert panel.activity_label.isVisible() is False
-    panel.set_activity("Виконує: python gen.py", "#7C3AED")
+    panel.set_activity("Running: python gen.py", "#7C3AED")
     panel.flush_activity()
     assert panel.activity_label.text().endswith("python gen.py")
     panel.set_activity("", "")
@@ -3932,12 +3932,12 @@ def test_activity_line_shows_and_hides() -> None:
     panel.deleteLater()
 ```
 
-- [ ] **Крок 2: Запустити тест і переконатися, що він падає**
+- [ ] **Step 2: Run the test and confirm it fails**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_log_panel_ui.py -q`
-Очікується: FAIL — `ModuleNotFoundError: No module named 'flowai.ui.log_panel'`.
+Run: `.venv\Scripts\python -m pytest tests/test_log_panel_ui.py -q`
+Expected: FAIL — `ModuleNotFoundError: No module named 'flowai.ui.log_panel'`.
 
-- [ ] **Крок 3: Створити `flowai/ui/log_panel.py`**
+- [ ] **Step 3: Create `flowai/ui/log_panel.py`**
 
 ```python
 from __future__ import annotations
@@ -3971,7 +3971,7 @@ ACTIVITY_INTERVAL_MS = 100
 
 
 class LogView(QTextBrowser):
-    """Журнал, у якому будь-який шлях — це посилання з контекстним меню."""
+    """Display each path as a link with a context menu in the log."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -4003,7 +4003,7 @@ class LogView(QTextBrowser):
 
 
 class LogPanel(QWidget):
-    """Журнал виконання плюс закріплений рядок «що робиться прямо зараз»."""
+    """Show the execution log and a pinned row for the current activity."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -4038,11 +4038,11 @@ class LogPanel(QWidget):
         self._activity_timer.start()
 
     # ------------------------------------------------------------------
-    # Живий рядок
+    # Current activity
     # ------------------------------------------------------------------
 
     def set_activity(self, text: str, color: str) -> None:
-        """Запам'ятати дію; на екран вона потрапить не частіше 10 разів на секунду."""
+        """Cache the action and update the display at most 10 times per second."""
         self._pending_activity = (text, color)
 
     def flush_activity(self) -> None:
@@ -4065,7 +4065,7 @@ class LogPanel(QWidget):
             self._breath.start()
 
     # ------------------------------------------------------------------
-    # Журнал
+    # Log
     # ------------------------------------------------------------------
 
     def clear(self) -> None:
@@ -4096,7 +4096,7 @@ class LogPanel(QWidget):
 
     @staticmethod
     def _linkify(escaped_text: str, file_paths: list[str]) -> str:
-        """Перетворити згадані шляхи на посилання, найдовші — першими."""
+        """Turn paths into links, processing the longest paths first."""
         for raw_path in sorted(file_paths, key=len, reverse=True):
             needle = html.escape(raw_path)
             if needle not in escaped_text:
@@ -4134,9 +4134,9 @@ class LogPanel(QWidget):
         )
 ```
 
-- [ ] **Крок 4: Стиль живого рядка**
+- [ ] **Step 4: Style the activity row**
 
-У `build_style` (файл `flowai/ui/theme.py`) додати в кінець f-рядка блок — імена в дужках мають збігатися з локальними змінними функції (`c`, `RADII`, `SPACE`, `TYPE`, `mono_family`):
+Append this block to the f-string in `build_style` in `flowai/ui/theme.py`. Use the function's local names (`c`, `RADII`, `SPACE`, `TYPE` and `mono_family`).
 
 ```python
 QLabel#activityLine {{
@@ -4149,19 +4149,19 @@ QLabel#activityLine {{
 }}
 ```
 
-- [ ] **Крок 5: Замінити `log_view` на `LogPanel` у головному вікні**
+- [ ] **Step 5: Replace `log_view` with `LogPanel` in the main window**
 
-У `flowai/ui/main_window.py`:
-- рядки створення `self.log_view = QPlainTextEdit()` замінити на `self.log_panel = LogPanel()`;
-- у `_build_log` додавати в лейаут `self.log_panel`;
+Update `flowai/ui/main_window.py` as follows.
+- Replace `self.log_view = QPlainTextEdit()` with `self.log_panel = LogPanel()`.
+- Add `self.log_panel` to the layout in `_build_log`.
 - `_clear_current_log` → `self.log_panel.clear()`;
 - `_render_session_log` → `self.log_panel.render_entries(session.log_entries)`;
-- `_insert_log_entry` видалити, замінивши виклики на `self.log_panel.append_entry(entry)`;
-- `_capture_current_workspace`, який робив `session.log_text = self.log_view.toPlainText()`, більше не потрібен — `log_text` уже накопичується в `_append_session_log`, тож цей рядок видалити.
+- Remove `_insert_log_entry` and replace its calls with `self.log_panel.append_entry(entry)`.
+- Remove the `session.log_text = self.log_view.toPlainText()` assignment from `_capture_current_workspace`. `_append_session_log` already accumulates `log_text`.
 
-- [ ] **Крок 6: Показувати живі дії**
+- [ ] **Step 6: Show live activity**
 
-У `_handle_run_event` додати гілку:
+Add a branch to `_handle_run_event`.
 
 ```python
         elif event_type == "agent_activity":
@@ -4174,45 +4174,45 @@ QLabel#activityLine {{
                 )
 ```
 
-а в `node_finished`, `node_failed`, `node_cancelled` і `run_*` подіях гасити рядок:
+Clear the row on `node_finished`, `node_failed`, `node_cancelled` and `run_*` events.
 
 ```python
             if session.id == self.current_workspace_id:
                 self.log_panel.set_activity("", "")
 ```
 
-- [ ] **Крок 7: Прогнати тести й лінтер**
+- [ ] **Step 7: Run the tests and linter**
 
-Виконати: `.venv\Scripts\python -m pytest tests/ -q`
-Очікується: PASS. Тести, які перевіряли `window.log_view`, перевести на `window.log_panel.view`.
-Виконати: `.venv\Scripts\python -m ruff check flowai tests`
-Очікується: `All checks passed!`
+Run: `.venv\Scripts\python -m pytest tests/ -q`
+Tests should pass. Change tests of `window.log_view` to check `window.log_panel.view`.
+Run: `.venv\Scripts\python -m ruff check flowai tests`
+Expected: `All checks passed!`
 
-- [ ] **Крок 8: Коміт**
+- [ ] **Step 8: Commit**
 
 ```bash
 git add flowai/ui/log_panel.py flowai/ui/main_window.py flowai/ui/theme.py tests/
-git commit -m "feat: чат із живим рядком дій, посиланнями на файли та картинками"
+git commit -m "feat: show live actions, file links and images in chat"
 ```
 
 ---
 
-### Задача 20: Проміжні файли з файлової системи
+### Task 20: Detect intermediate files on disk
 
-**Файли:**
-- Створити: `flowai/ui/file_watch.py`
-- Змінити: `flowai/ui/main_window.py` (запуск і зупинка спостерігача, запис у групи файлів)
-- Тест: `tests/test_file_watch_ui.py`
+**Files**
+- Create: `flowai/ui/file_watch.py`
+- Modify `flowai/ui/main_window.py` to control the watcher and update file groups.
+- Test with `tests/test_file_watch_ui.py`.
 
-**Інтерфейси:**
-- Виробляє: `RunFileWatcher(QObject)` із сигналом `file_ready = Signal(str)`, методами `start(roots: list[Path]) -> None`, `stop() -> None`. Ігнорує `.git`, `__pycache__`, `.venv`, `runs`, `node_modules`, `.ruff_cache`, `.pytest_cache` і файли, більші за 64 МБ.
-- Споживає: нічого з попередніх задач.
+**Interfaces**
+- Provide `RunFileWatcher(QObject)` with signal `file_ready = Signal(str)` and methods `start(roots: list[Path]) -> None` and `stop() -> None`. Ignore `.git`, `__pycache__`, `.venv`, `runs`, `node_modules`, `.ruff_cache`, `.pytest_cache` and files over 64 MB.
+- This task has no dependencies on earlier tasks.
 
-**Чому потрібен окремий спостерігач.** `FileChange`-айтеми зі стриму показують лише те, що агент пропатчив сам. Якщо агент запустив скрипт, який згенерував PNG, у стрімі цього не буде. `fs/watch` у SDK не експонований — є лише модель нотифікації без методу, тож єдиний шлях — власний `QFileSystemWatcher`.
+**Why use a watcher?** The `FileChange` stream reports direct patches by the agent but misses files such as PNG images generated by scripts. The SDK has a notification model for `fs/watch` but exposes no watch method. Use a local `QFileSystemWatcher`.
 
-- [ ] **Крок 1: Написати падаючий тест**
+- [ ] **Step 1: Write a failing test**
 
-Створити `tests/test_file_watch_ui.py`:
+Create `tests/test_file_watch_ui.py` with the following tests.
 
 ```python
 from __future__ import annotations
@@ -4232,7 +4232,7 @@ def application() -> QApplication:
 
 
 def test_ignores_service_folders(tmp_path: Path) -> None:
-    assert is_interesting(tmp_path / "картинка.png") is True
+    assert is_interesting(tmp_path / "image-Ω.png") is True
     assert is_interesting(tmp_path / ".git" / "index") is False
     assert is_interesting(tmp_path / "__pycache__" / "a.pyc") is False
     assert is_interesting(tmp_path / "runs" / "flowai-run.json") is False
@@ -4244,18 +4244,18 @@ def test_watcher_reports_new_file(tmp_path: Path) -> None:
     seen: list[str] = []
     watcher.file_ready.connect(seen.append)
     watcher.start([tmp_path])
-    (tmp_path / "новий.png").write_bytes(b"x")
+    (tmp_path / "new-Ω.png").write_bytes(b"x")
     watcher.rescan()
-    assert any("новий.png" in item for item in seen)
+    assert any("new-Ω.png" in item for item in seen)
     watcher.stop()
 ```
 
-- [ ] **Крок 2: Запустити тест і переконатися, що він падає**
+- [ ] **Step 2: Run the test and confirm it fails**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_file_watch_ui.py -q`
-Очікується: FAIL — `ModuleNotFoundError: No module named 'flowai.ui.file_watch'`.
+Run: `.venv\Scripts\python -m pytest tests/test_file_watch_ui.py -q`
+Expected: FAIL — `ModuleNotFoundError: No module named 'flowai.ui.file_watch'`.
 
-- [ ] **Крок 3: Створити `flowai/ui/file_watch.py`**
+- [ ] **Step 3: Create `flowai/ui/file_watch.py`**
 
 ```python
 from __future__ import annotations
@@ -4284,7 +4284,7 @@ RESCAN_INTERVAL_MS = 900
 
 
 def is_interesting(path: Path) -> bool:
-    """Чи варто показувати цей файл користувачу як проміжний результат."""
+    """Return whether this file is useful as an intermediate result."""
     if any(part in IGNORED_PARTS for part in path.parts):
         return False
     if path.name.startswith("~") or path.suffix in {".tmp", ".part", ".lock"}:
@@ -4298,7 +4298,7 @@ def is_interesting(path: Path) -> bool:
 
 
 class RunFileWatcher(QObject):
-    """Стежить за робочими папками, доки виконується Flow."""
+    """Watch working directories while a Flow runs."""
 
     file_ready = Signal(str)
 
@@ -4347,7 +4347,7 @@ class RunFileWatcher(QObject):
                     if path.is_file() and is_interesting(path):
                         found.append(path)
             except OSError:
-                LOGGER.debug("Не вдалося обійти %s", root, exc_info=True)
+                LOGGER.debug("Could not scan %s", root, exc_info=True)
         return found
 
     def rescan(self) -> None:
@@ -4359,10 +4359,10 @@ class RunFileWatcher(QObject):
             self.file_ready.emit(text)
 ```
 
-- [ ] **Крок 4: Підключити спостерігач до запуску**
+- [ ] **Step 4: Start and stop the watcher with the run**
 
-У `flowai/ui/main_window.py`:
-- у `run_workflow` після старту потоку створити спостерігач для сесії:
+Update `flowai/ui/main_window.py` as follows.
+- In `run_workflow`, create a watcher for the session after starting the thread.
 
 ```python
         watcher = RunFileWatcher(self)
@@ -4376,10 +4376,10 @@ class RunFileWatcher(QObject):
         session.file_watcher = watcher
 ```
 
-(додати поле `file_watcher: Any = None` у `WorkspaceSession`);
+Add `file_watcher: Any = None` to `WorkspaceSession`.
 
-- у `_run_thread_finished` зупинити: `if session.file_watcher is not None: session.file_watcher.stop(); session.file_watcher = None`;
-- додати метод:
+- Stop it in `_run_thread_finished` with `if session.file_watcher is not None: session.file_watcher.stop(); session.file_watcher = None`.
+- Add this method.
 
 ```python
     def _intermediate_file(self, session_id: str, path: str) -> None:
@@ -4393,62 +4393,62 @@ class RunFileWatcher(QObject):
         intermediate.append(path)
         self._append_session_log(
             session,
-            f"Проміжний файл: {path}",
+            f"Intermediate file: {path}",
             color=str(group.get("color") or ""),
             file_paths=[path],
         )
 ```
 
-- [ ] **Крок 5: Прогнати тести**
+- [ ] **Step 5: Run the test suite**
 
-Виконати: `.venv\Scripts\python -m pytest tests/ -q`
-Очікується: PASS.
+Run: `.venv\Scripts\python -m pytest tests/ -q`
+Expected: PASS.
 
-- [ ] **Крок 6: Документація**
+- [ ] **Step 6: Documentation**
 
-У `README.md` у розділі про журнал додати:
+Add the following in the log section of `README.md`.
 
 ```markdown
-Під час роботи агента в журналі видно, що саме він робить прямо зараз —
-рядок унизу панелі плавно пульсує й оновлюється в реальному часі. Проміжні
-файли, зокрема згенеровані картинки, показуються прямо в журналі: ЛКМ
-відкриває файл, ПКМ дає меню з переходом у Провідник із виділеним файлом,
-копіюванням шляху й копіюванням самої картинки.
+While an agent works, the bottom row of the log shows its current
+action. The row pulses gently and updates in real time. Intermediate
+files, including generated images, appear in the log. Left-click to
+open a file. Right-click to show it selected in Explorer, copy its
+path or copy the image itself.
 ```
 
-- [ ] **Крок 7: Коміт**
+- [ ] **Step 7: Commit**
 
 ```bash
 git add flowai/ui/file_watch.py flowai/ui/main_window.py flowai/workspaces.py README.md tests/test_file_watch_ui.py
-git commit -m "feat: проміжні файли з робочих папок у чаті"
+git commit -m "feat: show intermediate files from working directories in chat"
 ```
 
 ---
 
-# ФАЗА 5 — Правки 8, 9, 4: MCP і AI-складання Flow
+# PHASE 5 — Changes 8, 9 and 4. MCP and AI-assisted Flow creation
 
-### Задача 21: MCP-сервер — каркас і довідник нод
+### Task 21: MCP server skeleton and node reference
 
-**Файли:**
-- Створити: `flowai/mcp/__init__.py`, `flowai/mcp/__main__.py`, `flowai/mcp/server.py`, `flowai/mcp/schema.py`
-- Змінити: `pyproject.toml` (залежність `mcp`)
-- Тест: `tests/test_mcp.py`
+**Files**
+- Create: `flowai/mcp/__init__.py`, `flowai/mcp/__main__.py`, `flowai/mcp/server.py`, `flowai/mcp/schema.py`
+- Modify `pyproject.toml` to add the `mcp` dependency.
+- Test with `tests/test_mcp.py`.
 
-**Інтерфейси:**
-- Виробляє:
-  - `flowai/mcp/schema.py::node_kinds() -> list[dict[str, Any]]` — для кожного типу ноди: `kind`, `label`, `color`, `ports`, `is_agent`, `config_fields` (ім'я → тип і дефолт), `description`.
+**Interfaces**
+- This task provides the following interfaces.
+  - `flowai/mcp/schema.py::node_kinds() -> list[dict[str, Any]]` describes each node type with `kind`, `label`, `color`, `ports`, `is_agent`, `config_fields` (name → type and default) and `description`.
   - `flowai/mcp/schema.py::describe_kind(kind: str) -> dict[str, Any]`.
-  - `flowai/mcp/server.py::build_server() -> FastMCP` — сервер з усіма інструментами.
-  - Запуск: `python -m flowai.mcp` (stdio).
-- Споживає: `flowai.models` — `NODE_LABELS`, `NODE_COLORS`, `AGENT_KINDS`, `_default_config`, `Workflow.ports_of`.
+  - `flowai/mcp/server.py::build_server() -> FastMCP` builds the server with all tools registered.
+  - Run `python -m flowai.mcp` over stdio.
+- Use `NODE_LABELS`, `NODE_COLORS`, `AGENT_KINDS`, `_default_config` and `Workflow.ports_of` from `flowai.models`.
 
-- [ ] **Крок 1: Додати залежність**
+- [ ] **Step 1: Add the dependency**
 
-У `pyproject.toml` у `dependencies` додати `"mcp>=1.2,<2"`. Виконати `.venv\Scripts\python -m pip install -e .`.
+Add `"mcp>=1.2,<2"` to `dependencies` in `pyproject.toml` and run `.venv\Scripts\python -m pip install -e .`.
 
-- [ ] **Крок 2: Написати падаючий тест**
+- [ ] **Step 2: Write a failing test**
 
-Створити `tests/test_mcp.py`:
+Create `tests/test_mcp.py` with the following tests.
 
 ```python
 from __future__ import annotations
@@ -4475,12 +4475,12 @@ def test_result_description_includes_exhausted_port() -> None:
     assert "task_attempt_limit" in described["config_fields"]
 ```
 
-- [ ] **Крок 3: Запустити тест і переконатися, що він падає**
+- [ ] **Step 3: Run the test and confirm it fails**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_mcp.py -q`
-Очікується: FAIL — `ModuleNotFoundError: No module named 'flowai.mcp'`.
+Run: `.venv\Scripts\python -m pytest tests/test_mcp.py -q`
+Expected: FAIL — `ModuleNotFoundError: No module named 'flowai.mcp'`.
 
-- [ ] **Крок 4: Створити `flowai/mcp/schema.py`**
+- [ ] **Step 4: Create `flowai/mcp/schema.py`**
 
 ```python
 from __future__ import annotations
@@ -4496,24 +4496,24 @@ from ..models import (
 )
 
 DESCRIPTIONS: dict[str, str] = {
-    "entry": "Вхідний промпт користувача та вкладення. Кореневий блок маршруту.",
+    "entry": "User input and attachments. This node starts the route.",
     "tasks_manager": (
-        "Черга послідовних завдань. Вихід NEXT віддає активне завдання, "
-        "вихід DONE спрацьовує, коли завдань не лишилось. Обов'язково потребує "
-        "повернення виходу TRUE блока Result назад у себе."
+        "Queue of sequential tasks. NEXT emits the active task. "
+        "DONE fires when no tasks remain. Connect the "
+        "TRUE output of Result back to this node."
     ),
-    "prompt_reviewer": "Агент, який уточнює промпт перед виконанням.",
-    "executor": "Агент, який виконує задачу і створює файли.",
+    "prompt_reviewer": "Agent that clarifies the prompt before execution.",
+    "executor": "Agent that completes the task and creates files.",
     "task_reviewer": (
-        "Агент-контролер. Має повертати JSON із полем verdict — саме на нього "
-        "спирається розгалуження блока Result."
+        "Reviewer agent. Return JSON with a verdict field that determines "
+        "which branch the Result block takes."
     ),
     "result": (
-        "Розгалуження. TRUE — робота прийнята, FALSE — на переробку, "
-        "EXHAUSTED (жовтий) — активне завдання вичерпало власний ліміт спроб "
-        "і має бути позначене провальним."
+        "Branch on the review outcome. TRUE accepts the work. FALSE requests revision. "
+        "EXHAUSTED (yellow) indicates that the active task ran out of attempts "
+        "and must be marked as failed."
     ),
-    "work_reviewer": "Аналітик протоколу роботи. Не має портів і не бере участі в маршруті.",
+    "work_reviewer": "Analyzes the activity log. It has no ports and stays outside the route.",
 }
 
 
@@ -4527,7 +4527,7 @@ def _config_fields(kind: str) -> dict[str, Any]:
 
 def describe_kind(kind: str) -> dict[str, Any]:
     if kind not in NODE_LABELS:
-        raise ValueError(f"Невідомий тип ноди: {kind}")
+        raise ValueError(f"Unknown node type: {kind}")
     node = FlowNode.create(kind)
     workflow = Workflow(nodes=[node])
     return {
@@ -4545,7 +4545,7 @@ def node_kinds() -> list[dict[str, Any]]:
     return [describe_kind(kind) for kind in NODE_LABELS]
 ```
 
-- [ ] **Крок 5: Створити каркас сервера**
+- [ ] **Step 5: Build the server skeleton**
 
 `flowai/mcp/__init__.py`:
 
@@ -4569,7 +4569,7 @@ if __name__ == "__main__":
     main()
 ```
 
-`flowai/mcp/server.py` (у цій задачі — лише довідкові інструменти; складання Flow додається наступною задачею):
+In `flowai/mcp/server.py`, add the reference tools first. The next task adds Flow creation.
 
 ```python
 from __future__ import annotations
@@ -4586,50 +4586,50 @@ def build_server() -> FastMCP:
 
     @server.tool()
     def list_node_kinds() -> list[dict[str, Any]]:
-        """Усі типи блоків FlowAI з портами, полями конфігу та призначенням."""
+        """List all FlowAI node types with their ports, configuration fields and purpose."""
         return node_kinds()
 
     @server.tool()
     def describe_node_kind(kind: str) -> dict[str, Any]:
-        """Детальний опис одного типу блока."""
+        """Describe a single block type in detail."""
         return describe_kind(kind)
 
     return server
 ```
 
-- [ ] **Крок 6: Запустити тести**
+- [ ] **Step 6: Run the tests**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_mcp.py -q`
-Очікується: PASS.
+Run: `.venv\Scripts\python -m pytest tests/test_mcp.py -q`
+Expected: PASS.
 
-- [ ] **Крок 7: Перевірити запуск сервера**
+- [ ] **Step 7: Check server startup**
 
-Виконати: `.venv\Scripts\python -c "from flowai.mcp import build_server; print(build_server().name)"`
-Очікується: `flowai`
+Run: `.venv\Scripts\python -c "from flowai.mcp import build_server; print(build_server().name)"`
+Expected: `flowai`
 
-- [ ] **Крок 8: Коміт**
+- [ ] **Step 8: Commit**
 
 ```bash
 git add flowai/mcp pyproject.toml tests/test_mcp.py
-git commit -m "feat: каркас MCP-сервера FlowAI з довідником типів нод"
+git commit -m "feat: add a FlowAI MCP server with a node type reference"
 ```
 
 ---
 
-### Задача 22: MCP-інструменти складання і збереження Flow
+### Task 22: MCP tools for building and saving Flows
 
-**Файли:**
-- Створити: `flowai/mcp/drafts.py`
-- Змінити: `flowai/mcp/server.py`
-- Тест: `tests/test_mcp.py`
+**Files**
+- Create: `flowai/mcp/drafts.py`
+- Modify: `flowai/mcp/server.py`
+- Test with `tests/test_mcp.py`.
 
-**Інтерфейси:**
-- Виробляє: `DraftStore` із методами `create(name: str) -> str`, `get(draft_id: str) -> Workflow`, `drop(draft_id: str) -> None`, `auto_layout(draft_id: str) -> None`. Інструменти сервера: `create_flow`, `add_node`, `set_node_config`, `set_tasks`, `connect_nodes`, `auto_layout`, `validate_flow`, `save_flow`, `list_flows`, `read_flow`.
-- Споживає: `flowai.models.Workflow/FlowNode/FlowEdge`, `flowai.persistence.save_workflow/load_workflow`, `describe_kind` із задачі 21.
+**Interfaces**
+- Provide `DraftStore` with methods `create(name: str) -> str`, `get(draft_id: str) -> Workflow`, `drop(draft_id: str) -> None` and `auto_layout(draft_id: str) -> None`. Register `create_flow`, `add_node`, `set_node_config`, `set_tasks`, `connect_nodes`, `auto_layout`, `validate_flow`, `save_flow`, `list_flows` and `read_flow` on the server.
+- Use `flowai.models.Workflow/FlowNode/FlowEdge`, `flowai.persistence.save_workflow/load_workflow` and `describe_kind` from task 21.
 
-- [ ] **Крок 1: Написати падаючий тест**
+- [ ] **Step 1: Write a failing test**
 
-Додати в `tests/test_mcp.py`:
+Add the following to `tests/test_mcp.py`.
 
 ```python
 from pathlib import Path
@@ -4640,12 +4640,12 @@ from flowai.persistence import load_workflow
 
 def test_draft_store_builds_valid_flow(tmp_path: Path) -> None:
     store = DraftStore()
-    draft_id = store.create("Тестовий Flow")
+    draft_id = store.create("Test Flow")
     manager = store.add_node(draft_id, "tasks_manager")
     executor = store.add_node(draft_id, "executor")
     reviewer = store.add_node(draft_id, "task_reviewer")
     result = store.add_node(draft_id, "result")
-    store.set_tasks(draft_id, manager, ["Перше завдання", "Друге завдання"])
+    store.set_tasks(draft_id, manager, ["First task", "Second task"])
     store.connect(draft_id, manager, executor, "next")
     store.connect(draft_id, executor, reviewer)
     store.connect(draft_id, reviewer, result)
@@ -4654,19 +4654,19 @@ def test_draft_store_builds_valid_flow(tmp_path: Path) -> None:
     store.auto_layout(draft_id)
 
     assert store.validate(draft_id) == []
-    target = tmp_path / "новий.flowai.json"
+    target = tmp_path / "new-Ω.flowai.json"
     store.save(draft_id, str(target))
     saved = load_workflow(target)
     assert len(saved.nodes) == 4
     assert saved.nodes[0].x != saved.nodes[1].x
 ```
 
-- [ ] **Крок 2: Запустити тест і переконатися, що він падає**
+- [ ] **Step 2: Run the test and confirm it fails**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_mcp.py::test_draft_store_builds_valid_flow -q`
-Очікується: FAIL — `ModuleNotFoundError: No module named 'flowai.mcp.drafts'`.
+Run: `.venv\Scripts\python -m pytest tests/test_mcp.py::test_draft_store_builds_valid_flow -q`
+Expected: FAIL — `ModuleNotFoundError: No module named 'flowai.mcp.drafts'`.
 
-- [ ] **Крок 3: Створити `flowai/mcp/drafts.py`**
+- [ ] **Step 3: Create `flowai/mcp/drafts.py`**
 
 ```python
 from __future__ import annotations
@@ -4683,19 +4683,19 @@ ROW_HEIGHT = 210.0
 
 
 class DraftStore:
-    """Чернетки Flow, які агент збирає покроково перед збереженням."""
+    """Store Flow drafts that the agent assembles step by step before saving."""
 
     def __init__(self) -> None:
         self._drafts: dict[str, Workflow] = {}
 
     def create(self, name: str, workspace: str = "") -> str:
         draft_id = uuid4().hex
-        self._drafts[draft_id] = Workflow(name=name or "Новий Flow", workspace=workspace)
+        self._drafts[draft_id] = Workflow(name=name or "New Flow", workspace=workspace)
         return draft_id
 
     def get(self, draft_id: str) -> Workflow:
         if draft_id not in self._drafts:
-            raise ValueError(f"Чернетка {draft_id} не знайдена")
+            raise ValueError(f"Draft {draft_id} not found")
         return self._drafts[draft_id]
 
     def drop(self, draft_id: str) -> None:
@@ -4716,7 +4716,7 @@ class DraftStore:
         unknown = set(values) - allowed
         if unknown:
             raise ValueError(
-                f"У блока «{node.title}» немає полів: {', '.join(sorted(unknown))}"
+                f"Node “{node.title}” has no fields named: {', '.join(sorted(unknown))}"
             )
         node.config.update(values)
 
@@ -4724,7 +4724,7 @@ class DraftStore:
         workflow = self.get(draft_id)
         node = workflow.node(node_id)
         if node.kind != "tasks_manager":
-            raise ValueError("Завдання можна задати лише блоку Tasks Manager")
+            raise ValueError("Only a Tasks Manager node can have a task list")
         node.config["tasks"] = [new_managed_task(prompt) for prompt in prompts]
 
     def connect(
@@ -4742,7 +4742,7 @@ class DraftStore:
         return edge.id
 
     def auto_layout(self, draft_id: str) -> None:
-        """Розкласти ноди колонками за топологічним порядком."""
+        """Arrange nodes in columns in topological order."""
         workflow = self.get(draft_id)
         try:
             order = workflow.topological_order()
@@ -4774,7 +4774,7 @@ class DraftStore:
         workflow = self.get(draft_id)
         errors = workflow.validate()
         if errors:
-            raise ValueError("Flow не валідний:\n" + "\n".join(errors))
+            raise ValueError("Invalid Flow:\n" + "\n".join(errors))
         target = Path(path).expanduser()
         if target.suffix != ".json":
             target = target.with_suffix(".flowai.json")
@@ -4787,20 +4787,20 @@ class DraftStore:
         return load_workflow(Path(path)).to_dict()
 ```
 
-- [ ] **Крок 4: Додати інструменти в сервер**
+- [ ] **Step 4: Add tools to the server**
 
-У `flowai/mcp/server.py` створити `store = DraftStore()` усередині `build_server` і зареєструвати інструменти — по одному на кожен метод сховища, плюс:
+In `flowai/mcp/server.py`, initialize `store = DraftStore()` inside `build_server`. Register a tool for each store method and add the following tools.
 
 ```python
     @server.tool()
     def list_flows(directory: str) -> list[dict[str, str]]:
-        """Готові Flow у папці — як еталони стилю."""
+        """List finished Flows in the folder as style references."""
         root = Path(directory).expanduser()
         found = []
         for path in sorted(root.glob("*.flowai.json")):
             try:
                 workflow = load_workflow(path)
-            except Exception:  # noqa: BLE001 - зіпсований файл не має валити список
+            except Exception:  # noqa: BLE001 - A corrupt file should not break the list.
                 continue
             found.append(
                 {
@@ -4812,37 +4812,37 @@ class DraftStore:
         return found
 ```
 
-Кожен інструмент має докстрінг українською — саме він потрапляє агенту як опис.
+Write each tool's docstring in English. The agent sees it as the tool description.
 
-- [ ] **Крок 5: Запустити тести**
+- [ ] **Step 5: Run the tests**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_mcp.py -q`
-Очікується: PASS.
+Run: `.venv\Scripts\python -m pytest tests/test_mcp.py -q`
+Expected: PASS.
 
-- [ ] **Крок 6: Коміт**
+- [ ] **Step 6: Commit**
 
 ```bash
 git add flowai/mcp tests/test_mcp.py
-git commit -m "feat: MCP-інструменти складання, валідації та збереження Flow"
+git commit -m "feat: build, validate and save Flows through MCP"
 ```
 
 ---
 
-### Задача 23: Довідники `guides/` з автоіндексом
+### Task 23: Automatically index the `guides/` directory
 
-**Файли:**
-- Створити: `flowai/mcp/guides.py`
-- Створити: `guides/README.md` (пояснення, що це за папка)
-- Змінити: `flowai/mcp/server.py`
-- Тест: `tests/test_mcp.py`
+**Files**
+- Create: `flowai/mcp/guides.py`
+- Create `guides/README.md` to explain the contents of this folder.
+- Modify: `flowai/mcp/server.py`
+- Test with `tests/test_mcp.py`.
 
-**Інтерфейси:**
-- Виробляє: `guides_root() -> Path`; `list_guides() -> list[dict[str, str]]` (`name`, `title`, `summary`, `path`); `read_guide(name: str, section: str = "") -> str`. `FLOWAI_NODE_GUIDE.md` із кореня проєкту завжди включається до списку під іменем `node-guide`.
-- Споживає: нічого з попередніх задач.
+**Interfaces**
+- Expose `guides_root() -> Path`, `list_guides() -> list[dict[str, str]]` (`name`, `title`, `summary`, `path`) and `read_guide(name: str, section: str = "") -> str`. Always include `FLOWAI_NODE_GUIDE.md` from the project root as `node-guide`.
+- This task has no dependencies on earlier tasks.
 
-- [ ] **Крок 1: Написати падаючий тест**
+- [ ] **Step 1: Write a failing test**
 
-Додати в `tests/test_mcp.py`:
+Add the following to `tests/test_mcp.py`.
 
 ```python
 from flowai.mcp.guides import list_guides, read_guide
@@ -4860,12 +4860,12 @@ def test_read_guide_can_return_single_section() -> None:
     assert text.strip().startswith("#")
 ```
 
-- [ ] **Крок 2: Запустити тест і переконатися, що він падає**
+- [ ] **Step 2: Run the test and confirm it fails**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_mcp.py -k guide -q`
-Очікується: FAIL — `ModuleNotFoundError: No module named 'flowai.mcp.guides'`.
+Run: `.venv\Scripts\python -m pytest tests/test_mcp.py -k guide -q`
+Expected: FAIL — `ModuleNotFoundError: No module named 'flowai.mcp.guides'`.
 
-- [ ] **Крок 3: Створити `flowai/mcp/guides.py`**
+- [ ] **Step 3: Create `flowai/mcp/guides.py`**
 
 ```python
 from __future__ import annotations
@@ -4903,7 +4903,7 @@ def _files() -> dict[str, Path]:
 
 
 def list_guides() -> list[dict[str, str]]:
-    """Усі доступні md-довідники: як працюють ноди й що радять використовувати."""
+    """List Markdown guides covering node behavior and usage advice."""
     entries: list[dict[str, str]] = []
     for name, path in _files().items():
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -4915,10 +4915,10 @@ def list_guides() -> list[dict[str, str]]:
 
 
 def read_guide(name: str, section: str = "") -> str:
-    """Текст довідника цілком або лише один його розділ."""
+    """Read a whole guide or a single section."""
     path = _files().get(name)
     if path is None:
-        raise ValueError(f"Довідник «{name}» не знайдено")
+        raise ValueError(f"Guide “{name}” not found")
     text = path.read_text(encoding="utf-8", errors="replace")
     if not section:
         return text
@@ -4927,7 +4927,7 @@ def read_guide(name: str, section: str = "") -> str:
     )
     match = pattern.search(text)
     if match is None:
-        raise ValueError(f"Розділ «{section}» у довіднику «{name}» не знайдено")
+        raise ValueError(f"Section “{section}” not found in guide “{name}”")
     level = len(text[match.start() : match.end()].split()[0])
     tail = text[match.start() :]
     following = re.compile(rf"^#{{1,{level}}}\s", re.MULTILINE)
@@ -4935,56 +4935,56 @@ def read_guide(name: str, section: str = "") -> str:
     return tail[: next_match.start()] if next_match else tail
 ```
 
-- [ ] **Крок 4: Створити `guides/README.md`**
+- [ ] **Step 4: Create `guides/README.md`**
 
 ```markdown
-# Довідники для AI
+# Guides for AI agents
 
-Усе, що лежить у цій папці як `*.md`, автоматично стає доступним агенту, який
-складає Flow, через MCP-інструменти `list_guides` і `read_guide`. Код при цьому
-не змінюється — достатньо покласти файл сюди.
+The Flow builder automatically discovers every `*.md` file in this
+directory through the `list_guides` and `read_guide` MCP tools. Add a guide here
+without making any code changes.
 
-Формат: перший заголовок `#` стає назвою довідника, перший абзац — коротким
-описом у списку. Розділи `##` можна читати окремо через `read_guide(name, section)`.
+The first `#` heading becomes the guide title and the first paragraph
+its summary. Use `read_guide(name, section)` to read individual `##` sections.
 
-Приклади того, що варто сюди класти: рекомендації, коли який блок доречний;
-шаблони формулювання завдань; типові помилки під час складання Flow.
+Useful topics include choosing the right block, writing task prompts
+and avoiding common mistakes when building a Flow.
 ```
 
-- [ ] **Крок 5: Зареєструвати інструменти**
+- [ ] **Step 5: Register the tools**
 
-У `flowai/mcp/server.py` додати два інструменти, які делегують у `guides.list_guides` і `guides.read_guide` із докстрінгами українською.
+In `flowai/mcp/server.py`, add two tools with English docstrings that delegate to `guides.list_guides` and `guides.read_guide`.
 
-- [ ] **Крок 6: Запустити тести**
+- [ ] **Step 6: Run the tests**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_mcp.py -q`
-Очікується: PASS.
+Run: `.venv\Scripts\python -m pytest tests/test_mcp.py -q`
+Expected: PASS.
 
-- [ ] **Крок 7: Коміт**
+- [ ] **Step 7: Commit**
 
 ```bash
 git add flowai/mcp/guides.py flowai/mcp/server.py guides tests/test_mcp.py
-git commit -m "feat: автоіндекс md-довідників у MCP"
+git commit -m "feat: automatically index Markdown guides for MCP"
 ```
 
 ---
 
-### Задача 24: Підключення MCP до треда Codex (спайк + інтеграція)
+### Task 24: Connect MCP to a Codex thread (feasibility check and integration)
 
-**Файли:**
-- Змінити: `flowai/codex_adapter.py` (`run_agent` — параметр `mcp_servers`)
-- Створити: `flowai/mcp/client_config.py`
-- Тест: `tests/test_mcp.py`
+**Files**
+- Modify `flowai/codex_adapter.py` to add the `mcp_servers` parameter to `run_agent`.
+- Create: `flowai/mcp/client_config.py`
+- Test with `tests/test_mcp.py`.
 
-**Інтерфейси:**
-- Виробляє: `flowai/mcp/client_config.py::flowai_server_config() -> dict[str, Any]` — блок конфігурації для Codex; `CodexAdapter.run_agent(..., mcp_servers: dict[str, Any] | None = None)`.
-- Споживає: наявний механізм `config` у `thread_start`, який уже використовується для `model_reasoning_effort` і `sandbox_workspace_write`.
+**Interfaces**
+- Provide `flowai/mcp/client_config.py::flowai_server_config() -> dict[str, Any]` for the Codex configuration and `CodexAdapter.run_agent(..., mcp_servers: dict[str, Any] | None = None)`.
+- Use the existing `config` mechanism in `thread_start`, already used for `model_reasoning_effort` and `sandbox_workspace_write`.
 
-**Спайк — виконати першим кроком.** `Codex.thread_start(config=...)` приймає вільний словник, який app-server накладає поверх `config.toml`. Codex CLI підтримує секцію `mcp_servers.<ім'я>.command/args/env`, тож теоретично цього достатньо. Перевірити емпірично; якщо не спрацює — відкат описано нижче.
+**Check feasibility first.** `Codex.thread_start(config=...)` accepts an arbitrary dictionary that app-server overlays on `config.toml`. Codex CLI supports `mcp_servers.<name>.command/args/env`. Verify that this approach works. A fallback is described below.
 
-- [ ] **Крок 1: Спайк — перевірити, чи Codex підхоплює MCP через `config`**
+- [ ] **Step 1: Check whether Codex picks up MCP through `config`**
 
-Створити тимчасовий файл `scratch_mcp_spike.py` (у корені, у git не комітити):
+Create a temporary `scratch_mcp_spike.py` file at the project root and keep it out of Git.
 
 ```python
 import openai_codex
@@ -5002,20 +5002,20 @@ with openai_codex.Codex() as codex:
             }
         },
     )
-    turn = thread.turn("Перелічи інструменти MCP-сервера flowai, які тобі доступні.")
+    turn = thread.turn("List the tools available to you from the flowai MCP server.")
     for event in turn.stream():
         print(type(event.payload).__name__)
     print("---")
 ```
 
-Виконати: `.venv\Scripts\python scratch_mcp_spike.py`
-Очікується: у потоці є `McpServerStatusUpdatedNotification`, а фінальна відповідь перелічує `list_node_kinds`, `create_flow` тощо.
+Run: `.venv\Scripts\python scratch_mcp_spike.py`
+Expect `McpServerStatusUpdatedNotification` in the stream and a final response listing `list_node_kinds`, `create_flow` and other tools.
 
-**Якщо спайк провалився** — записати це в задачу і піти запасним шляхом: агент не викликає MCP, а отримує довідник нод і приклади прямо в промпті (`list_node_kinds()` серіалізується в JSON і вставляється в інструкції), пише `.flowai.json` звичайними файловими інструментами, а FlowAI після завершення сам викликає `Workflow.validate()` і показує помилки. Функціонально правка 9 працює в обох випадках; різниця лише в кількості помилок структури.
+**If this check fails**, record the outcome and include the node reference and examples in the prompt. Serialize `list_node_kinds()` to JSON in the instructions. The agent can write `.flowai.json` with regular file tools. After the turn, FlowAI runs `Workflow.validate()` and displays errors. Both approaches support change 9 but may produce different numbers of structural errors.
 
-- [ ] **Крок 2: Написати тест конфігурації**
+- [ ] **Step 2: Write a configuration test**
 
-Додати в `tests/test_mcp.py`:
+Add the following to `tests/test_mcp.py`.
 
 ```python
 import sys
@@ -5030,7 +5030,7 @@ def test_server_config_points_at_current_interpreter() -> None:
     assert server["args"] == ["-m", "flowai.mcp"]
 ```
 
-- [ ] **Крок 3: Створити `flowai/mcp/client_config.py`**
+- [ ] **Step 3: Create `flowai/mcp/client_config.py`**
 
 ```python
 from __future__ import annotations
@@ -5043,7 +5043,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 def flowai_server_config() -> dict[str, Any]:
-    """Конфіг для Codex, який реєструє MCP-сервер FlowAI на час треда."""
+    """Register the FlowAI MCP server with Codex for the lifetime of a thread."""
     return {
         "mcp_servers": {
             "flowai": {
@@ -5055,64 +5055,64 @@ def flowai_server_config() -> dict[str, Any]:
     }
 ```
 
-- [ ] **Крок 4: Прокинути в адаптер**
+- [ ] **Step 4: Pass the settings to the adapter**
 
-У `run_agent` додати параметр `mcp_servers: dict[str, Any] | None = None` і в місці збирання `config`:
+Add `mcp_servers: dict[str, Any] | None = None` to `run_agent`. When building `config`, include the following.
 
 ```python
             if mcp_servers:
                 config.update(mcp_servers)
 ```
 
-- [ ] **Крок 5: Прогнати тести й прибрати спайк**
+- [ ] **Step 5: Run the tests and remove the experiment**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_mcp.py -q`
-Очікується: PASS.
-Видалити `scratch_mcp_spike.py`.
+Run: `.venv\Scripts\python -m pytest tests/test_mcp.py -q`
+Expected: PASS.
+Delete `scratch_mcp_spike.py`.
 
-- [ ] **Крок 6: Документація**
+- [ ] **Step 6: Documentation**
 
-У `README.md` додати розділ:
+Add this section to `README.md`.
 
 ```markdown
-## MCP-сервер
+## MCP server
 
-FlowAI має власний MCP-сервер: `python -m flowai.mcp`. Він віддає довідник типів
-блоків, дозволяє покроково зібрати Flow, перевірити його тією самою валідацією,
-що й програма, автоматично розкласти ноди й зберегти `.flowai.json`. Плюс подає
-всі md-довідники з папки `guides/`.
+FlowAI includes an MCP server that runs with `python -m flowai.mcp`. It exposes a
+block type reference, lets you build a Flow step by step, validates it with
+the same checks as the app, lays out nodes and saves `.flowai.json`. It also
+provides access to all Markdown guides in `guides/`.
 
-Підключити його до зовнішнього агента (Claude Code, Codex CLI) можна як
-звичайний stdio-сервер із командою `python -m flowai.mcp`.
+To connect an external agent such as Claude Code or Codex CLI, register
+a standard stdio server with the command `python -m flowai.mcp`.
 ```
 
-- [ ] **Крок 7: Коміт**
+- [ ] **Step 7: Commit**
 
 ```bash
 git add flowai/mcp/client_config.py flowai/codex_adapter.py README.md tests/test_mcp.py
-git commit -m "feat: реєстрація MCP-сервера FlowAI у треді Codex"
+git commit -m "feat: register the FlowAI MCP server on Codex threads"
 ```
 
 ---
 
-### Задача 25: Рушій GrillMe
+### Task 25: GrillMe engine
 
-**Файли:**
-- Створити: `flowai/grill.py`
-- Тест: `tests/test_grill.py`
+**Files**
+- Create: `flowai/grill.py`
+- Test with `tests/test_grill.py`.
 
-**Інтерфейси:**
-- Виробляє:
-  - `GrillQuestion` — датаклас: `text: str`, `options: list[str]`, `rationale: str`.
-  - `GrillOutcome` — датаклас: `summary: str`, `rewritten_tasks: dict[str, str]` (id завдання → новий промпт), `rewritten_entry: str`.
-  - `GrillSession` — конструктор `GrillSession(workflow: Workflow, codex: CodexAdapter, model: str, workspace: Path)`; методи `next_question() -> GrillQuestion | None` (повертає `None`, коли агент сказав `done`), `answer(text: str) -> None`, `finish() -> GrillOutcome`, властивість `history: list[tuple[str, str]]`.
-- Споживає: `CodexAdapter.run_agent`, `extract_json` із `flowai/templating.py`.
+**Interfaces**
+- This task provides the following interfaces.
+  - `GrillQuestion` is a data class with fields `text: str`, `options: list[str]` and `rationale: str`.
+  - `GrillOutcome` is a data class with `summary: str`, `rewritten_tasks: dict[str, str]` (task ID → new prompt) and `rewritten_entry: str`.
+  - `GrillSession` has constructor `GrillSession(workflow: Workflow, codex: CodexAdapter, model: str, workspace: Path)`, methods `next_question() -> GrillQuestion | None` (returns `None` when the agent reports `done`), `answer(text: str) -> None` and `finish() -> GrillOutcome`, and property `history: list[tuple[str, str]]`.
+- Use `CodexAdapter.run_agent` and `extract_json` from `flowai/templating.py`.
 
-**Рішення grill-сесії:** ліміту питань немає — агент грилить, доки сам не поставить `done: true`. Кнопка «Досить — збирай промпт» у вікні викликає `finish()` достроково; це ручний вихід користувача, а не автоматична стеля.
+**Design decision.** Ask questions until the agent sets `done: true`. The user can select “Finish and build prompt” to call `finish()` at any time. There is no automatic question limit.
 
-- [ ] **Крок 1: Написати падаючий тест**
+- [ ] **Step 1: Write a failing test**
 
-Створити `tests/test_grill.py`:
+Create `tests/test_grill.py` with the following tests.
 
 ```python
 from __future__ import annotations
@@ -5135,10 +5135,10 @@ def _fake_codex(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _workflow() -> tuple[Workflow, FlowNode]:
-    workflow = Workflow(name="Тест")
+    workflow = Workflow(name="Test")
     manager = FlowNode.create("tasks_manager")
     manager.config["tasks"] = [
-        {"id": "t1", "prompt": "Зроби аналіз ринку", "attachments": []}
+        {"id": "t1", "prompt": "Analyze the market", "attachments": []}
     ]
     workflow.nodes = [manager]
     return workflow, manager
@@ -5149,16 +5149,16 @@ def test_session_asks_then_finishes(tmp_path: Path) -> None:
         json.dumps(
             {
                 "done": False,
-                "question": "Який ринок аналізуємо?",
-                "options": ["Мобільні ігри", "Веб"],
-                "rationale": "Без ринку задача нечітка",
+                "question": "Which market should we analyze?",
+                "options": ["Mobile games", "Web"],
+                "rationale": "The target market is unclear",
             }
         ),
         json.dumps({"done": True, "question": "", "options": [], "rationale": ""}),
         json.dumps(
             {
-                "summary": "Ринок: мобільні ігри",
-                "tasks": {"t1": "Зроби аналіз ринку мобільних ігор"},
+                "summary": "Market: mobile games",
+                "tasks": {"t1": "Analyze the market for mobile games"},
                 "entry": "",
             }
         ),
@@ -5170,20 +5170,20 @@ def test_session_asks_then_finishes(tmp_path: Path) -> None:
         session = GrillSession(workflow, codex, "gpt-5.6-terra", tmp_path)
         question = session.next_question()
         assert question is not None
-        assert question.options[-1] == "Своя відповідь"
-        session.answer("Мобільні ігри")
+        assert question.options[-1] == "Custom answer"
+        session.answer("Mobile games")
         assert session.next_question() is None
         outcome = session.finish()
-    assert outcome.rewritten_tasks["t1"].endswith("мобільних ігор")
-    assert "мобільні ігри" in outcome.summary.lower()
+    assert outcome.rewritten_tasks["t1"].endswith("mobile games")
+    assert "mobile games" in outcome.summary.lower()
 ```
 
-- [ ] **Крок 2: Запустити тест і переконатися, що він падає**
+- [ ] **Step 2: Run the test and confirm it fails**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_grill.py -q`
-Очікується: FAIL — `ModuleNotFoundError: No module named 'flowai.grill'`.
+Run: `.venv\Scripts\python -m pytest tests/test_grill.py -q`
+Expected: FAIL — `ModuleNotFoundError: No module named 'flowai.grill'`.
 
-- [ ] **Крок 3: Створити `flowai/grill.py`**
+- [ ] **Step 3: Create `flowai/grill.py`**
 
 ```python
 from __future__ import annotations
@@ -5197,16 +5197,16 @@ from .codex_adapter import CodexAdapter
 from .models import Workflow, normalize_managed_tasks
 from .templating import extract_json
 
-OWN_ANSWER = "Своя відповідь"
+OWN_ANSWER = "Custom answer"
 
 INSTRUCTIONS = (
-    "Ти проводиш співбесіду з користувачем перед запуском ланцюга агентів. "
-    "Твоя мета — вибити з нього все, чого бракує, щоб завдання стали "
-    "однозначними й перевірюваними. Став РІВНО ОДНЕ питання за раз. "
-    "Кожне питання супроводжуй 2-4 конкретними варіантами відповіді — "
-    "не абстрактними, а такими, які справді змінюють результат. "
-    "Не питай те, на що вже є відповідь у завданнях або в історії розмови. "
-    "Коли інформації достатньо, поверни done=true."
+    "Interview the user before starting a chain of agents. "
+    "Find out what is missing so each task is unambiguous "
+    "and verifiable. Ask EXACTLY ONE question at a time. "
+    "Offer 2–4 specific answers for each question. "
+    "Each option must make a real difference to the outcome. "
+    "Skip questions already answered by the tasks or the conversation. "
+    "When you have enough information, return done=true."
 )
 
 QUESTION_SCHEMA = {
@@ -5218,7 +5218,7 @@ QUESTION_SCHEMA = {
 
 SUMMARY_SCHEMA = {
     "summary": "string",
-    "tasks": {"id завдання": "новий промпт"},
+    "tasks": {"task ID": "updated prompt"},
     "entry": "string",
 }
 
@@ -5238,7 +5238,7 @@ class GrillOutcome:
 
 
 class GrillSession:
-    """Сеанс уточнення промптів Flow перед запуском."""
+    """Clarify Flow prompts before starting a run."""
 
     def __init__(
         self,
@@ -5256,18 +5256,18 @@ class GrillSession:
         self._done = False
 
     # ------------------------------------------------------------------
-    # Контекст
+    # Context
     # ------------------------------------------------------------------
 
     def _flow_context(self) -> str:
-        lines: list[str] = [f"# Flow «{self.workflow.name}»"]
+        lines: list[str] = [f"# Flow “{self.workflow.name}”"]
         for node in self.workflow.nodes:
-            lines.append(f"\n## Блок {node.title} ({node.kind}, id {node.id})")
+            lines.append(f"\n## Node {node.title} ({node.kind}, ID {node.id})")
             if node.kind == "tasks_manager":
                 for index, task in enumerate(
                     normalize_managed_tasks(node.config.get("tasks")), start=1
                 ):
-                    lines.append(f"\n### Завдання {index} (id {task['id']})")
+                    lines.append(f"\n### Task {index} (ID {task['id']})")
                     lines.append(str(task.get("prompt", "")))
                 continue
             if node.kind == "entry":
@@ -5275,14 +5275,14 @@ class GrillSession:
                 continue
             instructions = str(node.config.get("instructions", "")).strip()
             if instructions:
-                lines.append(f"Інструкції: {instructions}")
+                lines.append(f"Instructions: {instructions}")
         return "\n".join(lines)
 
     def _history_text(self) -> str:
         if not self.history:
-            return "Питань ще не було."
+            return "No questions yet."
         return "\n".join(
-            f"- Питання: {question}\n  Відповідь: {answer}"
+            f"- Question: {question}\n  Answer: {answer}"
             for question, answer in self.history
         )
 
@@ -5290,7 +5290,7 @@ class GrillSession:
         run = self.codex.run_agent(
             prompt=prompt,
             developer_instructions=INSTRUCTIONS
-            + "\n\nВідповідай лише JSON за схемою:\n"
+            + "\n\nReply only with JSON matching this schema:\n"
             + json.dumps(schema, ensure_ascii=False, indent=2),
             model=self.model,
             sandbox="read-only",
@@ -5300,11 +5300,11 @@ class GrillSession:
         self._thread_id = run.thread_id or self._thread_id
         parsed = extract_json(run.text)
         if not isinstance(parsed, dict):
-            raise ValueError("Агент GrillMe повернув не JSON")
+            raise ValueError("GrillMe did not return JSON")
         return parsed
 
     # ------------------------------------------------------------------
-    # Цикл
+    # Loop
     # ------------------------------------------------------------------
 
     def next_question(self) -> GrillQuestion | None:
@@ -5312,8 +5312,8 @@ class GrillSession:
             return None
         prompt = (
             f"{self._flow_context()}\n\n"
-            f"# Що вже з'ясовано\n{self._history_text()}\n\n"
-            "Постав наступне питання або поверни done=true."
+            f"# What we know so far\n{self._history_text()}\n\n"
+            "Ask the next question or return done=true."
         )
         parsed = self._ask(prompt, QUESTION_SCHEMA)
         if bool(parsed.get("done")) or not str(parsed.get("question", "")).strip():
@@ -5341,11 +5341,11 @@ class GrillSession:
     def finish(self) -> GrillOutcome:
         prompt = (
             f"{self._flow_context()}\n\n"
-            f"# Домовленості з користувачем\n{self._history_text()}\n\n"
-            "Перепиши промпти тих завдань, яких стосуються домовленості. "
-            "Не чіпай завдання, яких це не стосується — не включай їх у tasks. "
-            "Збережи мову й структуру оригіналу, додай конкретику. "
-            "У summary стисло перекажи ухвалені рішення."
+            f"# Decisions agreed with the user\n{self._history_text()}\n\n"
+            "Rewrite the prompts of tasks affected by the agreed decisions. "
+            "Omit unrelated tasks from tasks and leave them unchanged. "
+            "Keep the original language and structure. Add specific details. "
+            "Summarize the decisions briefly in summary."
         )
         parsed = self._ask(prompt, SUMMARY_SCHEMA)
         tasks = parsed.get("tasks")
@@ -5361,41 +5361,41 @@ class GrillSession:
         )
 ```
 
-**Зауваження:** метод `answer` бере питання з історії, тож вікно має спочатку викликати `record(question_text, "")`… Щоб уникнути плутанини, у вікні використовуйте **лише** `record(question.text, answer_text)`, а `answer` не використовуйте — його лишено для сумісності з тестом і для сценарію, коли питання вже записане.
+**Note.** `answer` reads its question from history and would require a prior `record(question_text, "")` call. In the dialog, use only `record(question.text, answer_text)`. Keep `answer` for test compatibility and previously recorded questions.
 
-- [ ] **Крок 4: Запустити тест**
+- [ ] **Step 4: Run the test**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_grill.py -q`
-Очікується: PASS.
+Run: `.venv\Scripts\python -m pytest tests/test_grill.py -q`
+Expected: PASS.
 
-- [ ] **Крок 5: Коміт**
+- [ ] **Step 5: Commit**
 
 ```bash
 git add flowai/grill.py tests/test_grill.py
-git commit -m "feat: рушій GrillMe для уточнення промптів перед запуском"
+git commit -m "feat: clarify prompts with the GrillMe engine before a run"
 ```
 
 ---
 
-### Задача 26: Вікно GrillMe і фінальний дифф
+### Task 26: GrillMe dialog and final comparison
 
-**Файли:**
-- Створити: `flowai/ui/grill_dialog.py`
-- Тест: `tests/test_grill_ui.py`
+**Files**
+- Create: `flowai/ui/grill_dialog.py`
+- Test with `tests/test_grill_ui.py`.
 
-**Інтерфейси:**
-- Виробляє:
-  - `GrillWorker(QObject)` — виконує `GrillSession` у окремому потоці; сигнали `question_ready(object)`, `outcome_ready(object)`, `failed(str)`; слоти `request_question()`, `submit_answer(str)`, `request_finish()`.
-  - `GrillDialog(AnimatedDialog)` — конструктор `GrillDialog(workflow, model, workspace, parent=None)`; результат `outcome: GrillOutcome | None`, `decision: str` — `"run"`, `"edit"` або `""` (скасовано).
-- Споживає: `GrillSession`, `AnimatedButton`, `AnimatedDialog`, токени дизайну.
+**Interfaces**
+- This task provides the following interfaces.
+  - `GrillWorker(QObject)` runs `GrillSession` in a separate thread. Its signals are `question_ready(object)`, `outcome_ready(object)` and `failed(str)`. Its slots are `request_question()`, `submit_answer(str)` and `request_finish()`.
+  - `GrillDialog(AnimatedDialog)` has constructor `GrillDialog(workflow, model, workspace, parent=None)`. It returns `outcome: GrillOutcome | None` and `decision: str`, which can be `"run"`, `"edit"` or `""` for cancellation.
+- Use `GrillSession`, `AnimatedButton`, `AnimatedDialog` and the design tokens.
 
-**Компоновка вікна питань:** зверху — лічильник «Питання N» і, якщо є, `rationale` дрібним текстом; далі — сам текст питання великим шрифтом; далі — **вертикальний стовпчик** кнопок-варіантів на всю ширину; останній варіант «Своя відповідь» розкриває поле вводу з кнопкою «Відповісти». Унизу — «Досить — збирай промпт» і «Скасувати».
+**Question layout.** Start with “Question N” and optional `rationale` in small text. Display the question in a larger font, followed by a **vertical stack** of full-width answer buttons. The last option, “Custom answer,” reveals a field and a “Submit” button. Place “Finish and build prompt” and “Cancel” at the bottom.
 
-**Фінальне вікно:** заголовок «Все готово», текст `summary`, список змінених завдань із диффом «було → стало» (два `QPlainTextEdit` поруч, лише для читання), кнопки **«Запустити»** (variant primary) і **«Edit»**.
+**Final page.** Show “Ready,” the `summary` text and a list of changed tasks. Display the old and new prompts in adjacent read-only `QPlainTextEdit` widgets. Offer **Run** (primary) and **Edit**.
 
-- [ ] **Крок 1: Написати падаючий тест**
+- [ ] **Step 1: Write a failing test**
 
-Створити `tests/test_grill_ui.py`:
+Create `tests/test_grill_ui.py` with the following tests.
 
 ```python
 from __future__ import annotations
@@ -5417,9 +5417,9 @@ def application() -> QApplication:
 
 
 def _workflow() -> Workflow:
-    workflow = Workflow(name="Тест")
+    workflow = Workflow(name="Test")
     manager = FlowNode.create("tasks_manager")
-    manager.config["tasks"] = [{"id": "t1", "prompt": "Стара задача", "attachments": []}]
+    manager.config["tasks"] = [{"id": "t1", "prompt": "Old task", "attachments": []}]
     workflow.nodes = [manager]
     return workflow
 
@@ -5429,15 +5429,15 @@ def test_question_options_are_vertical_buttons(tmp_path: Path) -> None:
     dialog = GrillDialog(_workflow(), "gpt-5.6-terra", tmp_path)
     dialog.show_question(
         GrillQuestion(
-            text="Який ринок?",
-            options=["Мобільні ігри", "Веб", "Своя відповідь"],
-            rationale="Потрібна конкретика",
+            text="Which market?",
+            options=["Mobile games", "Web", "Custom answer"],
+            rationale="More detail needed",
         )
     )
     assert [button.text() for button in dialog.option_buttons] == [
-        "Мобільні ігри",
-        "Веб",
-        "Своя відповідь",
+        "Mobile games",
+        "Web",
+        "Custom answer",
     ]
     dialog.deleteLater()
 
@@ -5447,108 +5447,108 @@ def test_ready_page_shows_diff(tmp_path: Path) -> None:
     dialog = GrillDialog(_workflow(), "gpt-5.6-terra", tmp_path)
     dialog.show_outcome(
         GrillOutcome(
-            summary="Ринок: мобільні ігри",
-            rewritten_tasks={"t1": "Нова задача"},
+            summary="Market: mobile games",
+            rewritten_tasks={"t1": "New task"},
         )
     )
-    assert "Стара задача" in dialog.diff_text()
-    assert "Нова задача" in dialog.diff_text()
+    assert "Old task" in dialog.diff_text()
+    assert "New task" in dialog.diff_text()
     dialog.deleteLater()
 ```
 
-- [ ] **Крок 2: Запустити тест і переконатися, що він падає**
+- [ ] **Step 2: Run the test and confirm it fails**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_grill_ui.py -q`
-Очікується: FAIL — `ModuleNotFoundError: No module named 'flowai.ui.grill_dialog'`.
+Run: `.venv\Scripts\python -m pytest tests/test_grill_ui.py -q`
+Expected: FAIL — `ModuleNotFoundError: No module named 'flowai.ui.grill_dialog'`.
 
-- [ ] **Крок 3: Створити `flowai/ui/grill_dialog.py`**
+- [ ] **Step 3: Create `flowai/ui/grill_dialog.py`**
 
-Реалізувати за описом інтерфейсів вище. Обов'язкові публічні елементи, на які спираються тести й головне вікно: `option_buttons: list[AnimatedButton]`, `show_question(question: GrillQuestion) -> None`, `show_outcome(outcome: GrillOutcome) -> None`, `diff_text() -> str`, `outcome`, `decision`. Вікно тримає `QStackedWidget` із трьома сторінками: очікування («Агент формулює питання…» з тим самим пульсуючим рядком, що й у журналі), питання, готово.
+Implement the interfaces above. Tests and the main window rely on `option_buttons: list[AnimatedButton]`, `show_question(question: GrillQuestion) -> None`, `show_outcome(outcome: GrillOutcome) -> None`, `diff_text() -> str`, `outcome` and `decision`. Use a `QStackedWidget` with waiting, question and ready pages. While waiting, show “The agent is preparing a question…” in a pulsing row like the one in the log.
 
-Кожне натискання варіанта викликає `session.record(question.text, вибраний_текст)` і запитує наступне питання у воркері. Коли `next_question()` повертає `None` або користувач натиснув «Досить», воркер викликає `finish()` і вікно показує сторінку «Все готово».
+Clicking an answer calls `session.record(question.text, selected_text)` and requests the next question from the worker. When `next_question()` returns `None` or the user selects Finish, the worker calls `finish()` and the dialog switches to the Ready page.
 
-- [ ] **Крок 4: Запустити тести**
+- [ ] **Step 4: Run the tests**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_grill_ui.py -q`
-Очікується: PASS.
+Run: `.venv\Scripts\python -m pytest tests/test_grill_ui.py -q`
+Expected: PASS.
 
-- [ ] **Крок 5: Коміт**
+- [ ] **Step 5: Commit**
 
 ```bash
 git add flowai/ui/grill_dialog.py tests/test_grill_ui.py
-git commit -m "feat: вікно GrillMe з вертикальними варіантами та фінальним диффом"
+git commit -m "feat: present GrillMe options vertically and compare final prompts"
 ```
 
 ---
 
-### Задача 27: Кнопка Run → вибір «Запустити / GrillMe» і передача домовленостей далі
+### Task 27: Offer Run or GrillMe and pass the agreed changes to the Flow
 
-**Файли:**
-- Створити: `flowai/ui/run_start_dialog.py`
-- Змінити: `flowai/ui/main_window.py:1311-1398` (`run_workflow`)
-- Змінити: `flowai/engine.py` (змінна шаблону `{{grill_summary}}`)
-- Змінити: `flowai/models.py` (промпт Prompt Reviewer за замовчуванням)
-- Тест: `tests/test_workspaces_ui.py`, `tests/test_core.py`
+**Files**
+- Create: `flowai/ui/run_start_dialog.py`
+- Modify: `flowai/ui/main_window.py:1311-1398` (`run_workflow`)
+- Modify `flowai/engine.py` to expose the `{{grill_summary}}` template variable.
+- Modify `flowai/models.py` to update the default Prompt Reviewer prompt.
+- Test with `tests/test_workspaces_ui.py` and `tests/test_core.py`.
 
-**Інтерфейси:**
-- Виробляє: `RunStartDialog(AnimatedDialog)` із результатом `choice: str` — `"run"` або `"grill"`; галочка «Не питати більше» пише `QSettings("FlowAI", "FlowAI").setValue("run/skip_start_dialog", True)`. `Workflow.grill_summary: str` — поле, яке зберігається у файл Flow і потрапляє в контекст шаблонів як `{{grill_summary}}`.
-- Споживає: `GrillDialog`, `GrillOutcome`.
+**Interfaces**
+- Add `RunStartDialog(AnimatedDialog)` with `choice: str` set to `"run"` or `"grill"`. The “Don't ask again” checkbox calls `QSettings("FlowAI", "FlowAI").setValue("run/skip_start_dialog", True)`. Save `Workflow.grill_summary: str` in the Flow file and expose it as `{{grill_summary}}` to templates.
+- Use `GrillDialog` and `GrillOutcome`.
 
-- [ ] **Крок 1: Написати падаючий тест**
+- [ ] **Step 1: Write a failing test**
 
-Додати в `tests/test_core.py`:
+Add the following to `tests/test_core.py`.
 
 ```python
 def test_grill_summary_reaches_prompt_reviewer(tmp_path: Path) -> None:
     pipeline = Pipeline(tmp_path)
-    pipeline.workflow.grill_summary = "Ринок: мобільні ігри"
+    pipeline.workflow.grill_summary = "Market: mobile games"
     pipeline.improver.config["prompt"] = "{{entry_prompt}}\n{{grill_summary}}"
     runner = WorkflowRunner(pipeline.workflow)
     runner.run()
     improver_call = next(
         call for call in codex_adapter.FAKE_CALLS if call["model"] == "improver-model"
     )
-    assert "Ринок: мобільні ігри" in improver_call["prompt"]
+    assert "Market: mobile games" in improver_call["prompt"]
 ```
 
-- [ ] **Крок 2: Запустити тест і переконатися, що він падає**
+- [ ] **Step 2: Run the test and confirm it fails**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_core.py::test_grill_summary_reaches_prompt_reviewer -q`
-Очікується: FAIL — `AttributeError: 'Workflow' object has no attribute 'grill_summary'`.
+Run: `.venv\Scripts\python -m pytest tests/test_core.py::test_grill_summary_reaches_prompt_reviewer -q`
+Expected: FAIL — `AttributeError: 'Workflow' object has no attribute 'grill_summary'`.
 
-- [ ] **Крок 3: Додати поле у модель**
+- [ ] **Step 3: Add the model field**
 
-У `flowai/models.py` у датакласі `Workflow` додати `grill_summary: str = ""`, включити його в `to_dict` і `from_dict`.
+In `flowai/models.py`, add `grill_summary: str = ""` to `Workflow` and include it in `to_dict` and `from_dict`.
 
-У промпт `prompt_reviewer` за замовчуванням додати блок:
+Add the following block to the default `prompt_reviewer` prompt.
 
 ```python
             prompt=(
-                "# Промпт користувача\n{{entry_prompt}}\n\n"
-                "# Домовленості з користувачем (GrillMe)\n{{grill_summary}}\n"
-                "Це рішення користувача. Не переглядай і не викидай їх — "
-                "лише зроби промпт чіткішим навколо них.\n\n"
-                "# Ланцюг блоків, які працюватимуть далі\n{{flow_chain}}\n\n"
-                "Поверни покращений промпт і перелік того, що ти змінив."
+                "# User prompt\n{{entry_prompt}}\n\n"
+                "# Decisions agreed with the user (GrillMe)\n{{grill_summary}}\n"
+                "These are user decisions. Preserve them exactly. "
+                "Clarify the prompt around them.\n\n"
+                "# Downstream nodes\n{{flow_chain}}\n\n"
+                "Return the improved prompt and a list of your changes."
             ),
 ```
 
-- [ ] **Крок 4: Прокинути змінну в контекст**
+- [ ] **Step 4: Expose the template variable**
 
-У `flowai/engine.py` у місці, де формується `context` для рендера шаблонів ноди, додати ключ:
+In `flowai/engine.py`, add this key when building `context` to render node templates.
 
 ```python
             "grill_summary": self.workflow.grill_summary
-            or "Окремих домовленостей не було.",
+            or "No specific agreements were made.",
 ```
 
-- [ ] **Крок 5: Створити `flowai/ui/run_start_dialog.py`**
+- [ ] **Step 5: Create `flowai/ui/run_start_dialog.py`**
 
-Вікно з двома великими кнопками: **«Запустити зараз»** (variant `success`, іконка `play`) і **«GrillMe — уточнити перед запуском»** (variant `primary`, іконка `sparkles`), під ними — галочка «Більше не питати, завжди запускати одразу» і пояснювальний текст про те, що GrillMe ставить питання й переписує промпти завдань.
+Use two large buttons, **Run now** (`success` variant, `play` icon) and **GrillMe — clarify before running** (`primary` variant, `sparkles` icon). Below them, add “Always run immediately without asking” and explain how GrillMe asks questions and revises task prompts.
 
-- [ ] **Крок 6: Вплести у `run_workflow`**
+- [ ] **Step 6: Integrate with `run_workflow`**
 
-На початку `run_workflow` (лише коли `resume is False`):
+At the start of `run_workflow`, only when `resume is False`, add the following.
 
 ```python
         settings = QSettings("FlowAI", "FlowAI")
@@ -5560,11 +5560,11 @@ def test_grill_summary_reaches_prompt_reviewer(tmp_path: Path) -> None:
                 return
 ```
 
-і метод, який реалізує цикл «Запустити / Edit»:
+Add a method for the Run/Edit cycle.
 
 ```python
     def _run_grill(self, session: WorkspaceSession) -> bool:
-        """Провести сеанс GrillMe. True — можна запускати Flow."""
+        """Run a GrillMe session. Return True when the Flow can start."""
         workflow = session.workflow
         if workflow is None:
             return False
@@ -5585,9 +5585,9 @@ def test_grill_summary_reaches_prompt_reviewer(tmp_path: Path) -> None:
                 if (
                     QMessageBox.question(
                         self,
-                        "Продовжити уточнення?",
-                        "Промпти оновлено. Запустити GrillMe ще раз "
-                        "із вашими правками?",
+                        "Continue clarification?",
+                        "Prompts updated. Run GrillMe again "
+                        "with your revisions?",
                     )
                     != QMessageBox.StandardButton.Yes
                 ):
@@ -5596,59 +5596,59 @@ def test_grill_summary_reaches_prompt_reviewer(tmp_path: Path) -> None:
             return False
 ```
 
-`_apply_grill_outcome` записує нові промпти завдань і `entry.text` у ноди, ставить `workflow.grill_summary`, викликає `self._mark_dirty()` і `self._commit_current_history()` — саме це робить зміну звичайним редагуванням із підтримкою `Ctrl+Z`.
+`_apply_grill_outcome` writes new task prompts and `entry.text` to the nodes, sets `workflow.grill_summary` and calls `self._mark_dirty()` and `self._commit_current_history()`. This records the changes as a regular edit with `Ctrl+Z` support.
 
-`_grill_model` бере модель ноди Prompt Reviewer, якщо вона є, інакше `"gpt-5.6-terra"`.
+`_grill_model` uses the Prompt Reviewer model when available and otherwise falls back to `"gpt-5.6-terra"`.
 
-- [ ] **Крок 7: Прогнати тести й лінтер**
+- [ ] **Step 7: Run the tests and linter**
 
-Виконати: `.venv\Scripts\python -m pytest tests/ -q`
-Очікується: PASS.
-Виконати: `.venv\Scripts\python -m ruff check flowai tests`
-Очікується: `All checks passed!`
+Run: `.venv\Scripts\python -m pytest tests/ -q`
+Expected: PASS.
+Run: `.venv\Scripts\python -m ruff check flowai tests`
+Expected: `All checks passed!`
 
-- [ ] **Крок 8: Документація**
+- [ ] **Step 8: Documentation**
 
-У `README.md` розділ «Швидкий старт», пункт про Run, доповнити:
+In the Quick start section of `README.md`, expand the Run step.
 
 ```markdown
-Після натискання **Run** FlowAI питає, запускати одразу чи спершу пройти
-**GrillMe**. У режимі GrillMe агент ставить питання по одному, з готовими
-варіантами відповіді та можливістю написати свою. Коли питання вичерпано,
-він показує, які завдання й як саме перепише, — ви або запускаєте Flow, або
-тиснете **Edit**, правите промпти вручну й проходите GrillMe ще раз уже з
-доповненнями. Зміни лягають у Flow як звичайне редагування: працює `Ctrl+Z`,
-а зберігаються вони лише коли ви натиснете «Зберегти».
+Select **Run** to start immediately or go through **GrillMe** first.
+GrillMe asks one question at a time with suggested answers and an
+option to write your own. After the last answer, it shows the proposed
+changes to each task. You can run the Flow or select **Edit** to
+adjust the prompts and go through GrillMe again with those edits.
+These changes behave like ordinary edits. You can undo them with `Ctrl+Z`,
+and the file changes only when you select Save.
 ```
 
-- [ ] **Крок 9: Коміт**
+- [ ] **Step 9: Commit**
 
 ```bash
 git add flowai/ui/run_start_dialog.py flowai/ui/main_window.py flowai/engine.py flowai/models.py README.md tests/
-git commit -m "feat: вибір GrillMe перед запуском і передача домовленостей у Flow"
+git commit -m "feat: offer GrillMe before a run and carry decisions into the Flow"
 ```
 
 ---
 
-### Задача 28: Новий Flow через AI
+### Task 28: Create a Flow with AI
 
-**Файли:**
-- Створити: `flowai/ui/flow_composer_dialog.py`
-- Змінити: `flowai/ui/main_window.py:1191-1203` (`new_workflow`)
-- Змінити: `flowai/codex_auth.py` (список моделей)
-- Тест: `tests/test_flow_composer_ui.py`
+**Files**
+- Create: `flowai/ui/flow_composer_dialog.py`
+- Modify: `flowai/ui/main_window.py:1191-1203` (`new_workflow`)
+- Modify `flowai/codex_auth.py` to list models.
+- Test with `tests/test_flow_composer_ui.py`.
 
-**Інтерфейси:**
-- Виробляє:
-  - `flowai/codex_auth.py::available_models() -> list[str]` — читає `Codex.models()`, з відкатом на `["gpt-5.6-terra", "gpt-5.6-terra-max", "gpt-5.6-flex"]`.
-  - `FlowComposerDialog(AnimatedDialog)` — поля `prompt: QPlainTextEdit`, `model: QComboBox`, `grill: QCheckBox` (увімкнена за замовчуванням), `workspace: QLineEdit`, панель `log: LogPanel`; результат `saved_path: str`.
-- Споживає: `flowai_server_config` (задача 24), `GrillDialog` (задача 26), `LogPanel` (задача 19), `DraftStore` через MCP.
+**Interfaces**
+- This task provides the following interfaces.
+  - `flowai/codex_auth.py::available_models() -> list[str]` reads `Codex.models()` with a fallback of `["gpt-5.6-terra", "gpt-5.6-terra-max", "gpt-5.6-flex"]`.
+  - `FlowComposerDialog(AnimatedDialog)` has fields `prompt: QPlainTextEdit`, `model: QComboBox`, `grill: QCheckBox` (checked by default) and `workspace: QLineEdit`. It uses `log: LogPanel` and returns `saved_path: str`.
+- Use `flowai_server_config` (task 24), `GrillDialog` (task 26), `LogPanel` (task 19) and `DraftStore` through MCP.
 
-**Сценарій:** «Новий» показує вибір із трьох варіантів — «Порожній», «Готова схема» (нинішній `starter_workflow`), «Скласти з AI». Останній відкриває це вікно. Користувач пише запит, обирає модель, лишає ввімкненою галочку GrillMe і тисне «Скласти». Якщо GrillMe ввімкнено — спершу проходить сеанс питань по самому запиту, і вже уточнений запит іде агенту. Агент працює з `sandbox="read-only"` на вказаній робочій папці, має MCP-сервер FlowAI і бачить: довідник нод, `guides/*.md`, попередні Flow через `list_flows`. Хід роботи видно в `LogPanel` того ж вигляду, що й основний журнал. Готовий файл відкривається як нове робоче середовище.
+**User flow.** New offers three options, Blank, Starter (the existing `starter_workflow`) and Build with AI. The last opens this dialog. The user enters a request, chooses a model, leaves GrillMe enabled and selects Build. With GrillMe enabled, the agent clarifies the request before building. It uses `sandbox="read-only"` for the selected working directory and the FlowAI MCP server to access the node reference, `guides/*.md` and existing Flows via `list_flows`. `LogPanel` shows progress just like the main log. Open the finished file in a new workspace.
 
-- [ ] **Крок 1: Написати падаючий тест**
+- [ ] **Step 1: Write a failing test**
 
-Створити `tests/test_flow_composer_ui.py`:
+Create `tests/test_flow_composer_ui.py` with the following tests.
 
 ```python
 from __future__ import annotations
@@ -5674,21 +5674,21 @@ def test_composer_defaults_to_grill_enabled() -> None:
     dialog.deleteLater()
 ```
 
-- [ ] **Крок 2: Запустити тест і переконатися, що він падає**
+- [ ] **Step 2: Run the test and confirm it fails**
 
-Виконати: `.venv\Scripts\python -m pytest tests/test_flow_composer_ui.py -q`
-Очікується: FAIL — `ModuleNotFoundError: No module named 'flowai.ui.flow_composer_dialog'`.
+Run: `.venv\Scripts\python -m pytest tests/test_flow_composer_ui.py -q`
+Expected: FAIL — `ModuleNotFoundError: No module named 'flowai.ui.flow_composer_dialog'`.
 
-- [ ] **Крок 3: Додати список моделей**
+- [ ] **Step 3: Add the model list**
 
-У `flowai/codex_auth.py`:
+Update `flowai/codex_auth.py` as follows.
 
 ```python
 FALLBACK_MODELS = ("gpt-5.6-terra", "gpt-5.6-terra-max", "gpt-5.6-flex")
 
 
 def available_models() -> list[str]:
-    """Моделі, доступні акаунту; за недоступності — відомий мінімум."""
+    """List models available to this account, falling back to a known minimum."""
     try:
         import openai_codex
 
@@ -5701,104 +5701,104 @@ def available_models() -> list[str]:
             cleaned = [name for name in names if name]
             if cleaned:
                 return cleaned
-    except Exception:  # noqa: BLE001 - список моделей не критичний
-        LOGGER.info("Не вдалося отримати список моделей", exc_info=True)
+    except Exception:  # noqa: BLE001 - Model listing is optional.
+        LOGGER.info("Could not retrieve the model list", exc_info=True)
     return list(FALLBACK_MODELS)
 ```
 
-- [ ] **Крок 4: Створити `flowai/ui/flow_composer_dialog.py`**
+- [ ] **Step 4: Create `flowai/ui/flow_composer_dialog.py`**
 
-Реалізувати за описом інтерфейсів. Інструкції агенту-складачу (передаються як `developer_instructions`):
+Implement the interfaces above. Pass the following builder instructions as `developer_instructions`.
 
 ```python
 COMPOSER_INSTRUCTIONS = (
-    "Ти складаєш Flow для FlowAI через MCP-сервер «flowai». "
-    "Порядок роботи обов'язковий: "
-    "1) виклич list_guides і прочитай усі довідники — вони описують, як "
-    "працюють блоки і які зв'язки коректні; "
-    "2) виклич list_node_kinds, щоб знати точні поля конфігів; "
-    "3) виклич list_flows на папці !_projects і прочитай один-два готові "
-    "Flow як еталон стилю формулювань; "
-    "4) прочитай робочу папку користувача, щоб завдання посилались на "
-    "реальні шляхи й реальні файли; "
-    "5) збери Flow інструментами create_flow / add_node / set_node_config / "
-    "set_tasks / connect_nodes, виклич auto_layout, потім validate_flow і "
-    "виправ усі помилки; "
-    "6) лише після чистої валідації виклич save_flow. "
-    "Завдання формулюй довгими й конкретними, як в еталонних Flow: що зробити, "
-    "з якими файлами, який результат вважається прийнятним."
+    "Build a Flow for FlowAI using the MCP server “flowai”. "
+    "Follow this sequence: "
+    "1) Call list_guides and read all guides to understand how "
+    "nodes work and which connections are valid. "
+    "2) Call list_node_kinds for the exact configuration fields. "
+    "3) call list_flows on !_projects and read one or two existing "
+    "Flows as examples of the wording to use. "
+    "4) Inspect the user's workspace so tasks refer to "
+    "real paths and files. "
+    "5) Build the Flow with create_flow / add_node / set_node_config / "
+    "set_tasks / connect_nodes. Call auto_layout, then validate_flow, and "
+    "fix all errors. "
+    "6) call save_flow only when validation passes. "
+    "Use detailed, specific tasks like those in the reference Flows. Explain what to do, "
+    "which files to use and how to determine whether the result is acceptable."
 )
 ```
 
-Виконання винести в `QThread`-воркер із колбеком `on_activity`, підключеним до `LogPanel.set_activity`, щоб вікно не блокувалось і було видно, що агент робить.
+Use a `QThread` worker and connect `on_activity` to `LogPanel.set_activity` to keep the dialog responsive and show what the agent is doing.
 
-- [ ] **Крок 5: Вплести у `new_workflow`**
+- [ ] **Step 5: Integrate with `new_workflow`**
 
-`new_workflow` спершу показує вибір із трьох варіантів; за вибору «Скласти з AI» відкриває `FlowComposerDialog`, і після успіху викликає наявний шлях відкриття файлу для `dialog.saved_path`, створюючи нове робоче середовище.
+`new_workflow` presents three options. Build with AI opens `FlowComposerDialog`. On success, use the existing file-opening logic with `dialog.saved_path` to create a workspace.
 
-- [ ] **Крок 6: Прогнати тести й лінтер**
+- [ ] **Step 6: Run the tests and linter**
 
-Виконати: `.venv\Scripts\python -m pytest tests/ -q`
-Очікується: PASS.
-Виконати: `.venv\Scripts\python -m ruff check flowai tests`
-Очікується: `All checks passed!`
+Run: `.venv\Scripts\python -m pytest tests/ -q`
+Expected: PASS.
+Run: `.venv\Scripts\python -m ruff check flowai tests`
+Expected: `All checks passed!`
 
-- [ ] **Крок 7: Ручна перевірка наскрізного сценарію**
+- [ ] **Step 7: Check the complete scenario manually**
 
-Запустити програму → **Новий** → **Скласти з AI** → ввести запит на кшталт «Flow, який робить ревʼю моїх рівнів у D:/Work/PixelFlow і пише звіт» → лишити GrillMe ввімкненим → відповісти на питання → дочекатись складання → переконатися, що новий Flow відкрився, проходить валідацію і має осмислені завдання.
+Launch FlowAI → **New** → **Build with AI**. Enter “Build a Flow that reviews my levels in D:/Work/PixelFlow and writes a report.” Keep GrillMe enabled, answer the questions, wait for the build and confirm that the new Flow opens, validates and contains meaningful tasks.
 
-- [ ] **Крок 8: Документація**
+- [ ] **Step 8: Documentation**
 
-У `README.md` додати:
+Add this to `README.md`.
 
 ```markdown
-## Складання Flow за допомогою AI
+## Build a Flow with AI
 
-**Файл → Новий → Скласти з AI** відкриває вікно, де ви описуєте, що потрібно,
-обираєте модель GPT і за замовчуванням лишаєте ввімкненим **GrillMe**. Агент
-спершу уточнює запит питаннями, потім через власний MCP-сервер FlowAI читає
-довідники з `guides/`, дивиться на ваші готові проєкти як на еталон стилю,
-читає вказану робочу папку — і збирає Flow, який одразу проходить валідацію.
+Open **File → New → Build with AI**. Describe what you want, select
+a GPT model and leave **GrillMe** enabled (the default). The agent
+clarifies your request, then uses FlowAI's MCP server to read the
+guides in `guides/`, consult existing projects for examples and inspect
+the selected working directory. It builds and validates the Flow.
 ```
 
-- [ ] **Крок 9: Коміт**
+- [ ] **Step 9: Commit**
 
 ```bash
 git add flowai/ui/flow_composer_dialog.py flowai/ui/main_window.py flowai/codex_auth.py README.md tests/test_flow_composer_ui.py
-git commit -m "feat: складання нового Flow за допомогою AI через MCP"
+git commit -m "feat: build a new Flow with AI through MCP"
 ```
 
 ---
 
-## Самоперевірка плану
+## Plan review
 
-**Покриття правок:**
+**Coverage**
 
-| Правка | Задачі |
+| Change | Tasks |
 |---|---|
-| 0 — не виводити консоль при запуску | 0 |
-| 1 — ліміт спроб на завдання, жовтий порт, хрестик | 8, 9, 10, 11 |
-| 2 — живі дії, проміжні файли, інтерактивні шляхи | 17, 18, 19, 20 |
-| 3 — сон ПК | 1 |
-| 4 — GrillMe при старті | 25, 26, 27 |
-| 5 — темне вікно Files | 2 |
-| 6 — сумарний час завдань | 3 |
-| 7 — вікно Stats | 4, 5, 6 |
+| 0 — Console-free startup | 0 |
+| 1 — Per-task attempt limit, yellow port and failure marker | 8, 9, 10, 11 |
+| 2 — Live activity, intermediate files and interactive paths | 17, 18, 19, 20 |
+| 3 — PC sleep | 1 |
+| 4 — GrillMe at startup | 25, 26, 27 |
+| 5 — Dark Files dialog | 2 |
+| 6 — Total task time | 3 |
+| 7 — Stats dialog | 4, 5, 6 |
 | 8 — MCP | 21, 22, 23, 24 |
-| 9 — новий Flow через AI | 28 |
-| 10 — вікно Результати | 7 |
-| Інтерфейс — шапка, текст, кнопки, анімації | 12, 13, 14, 15, 16 |
+| 9 — Create a Flow with AI | 28 |
+| 10 — Results dialog | 7 |
+| Interface — Title bars, text, buttons and animations | 12, 13, 14, 15, 16 |
 
-**Ризики, які варто тримати на видноті:**
+**Risks to track**
 
-1. **Спайк MCP (задача 24, крок 1) — єдине місце з невизначеністю.** Якщо `thread_start(config={"mcp_servers": ...})` не реєструє сервер, задача 28 працює запасним шляхом (довідник у промпті + валідація постфактум). Це не блокує решту плану.
-2. **Стрим (задача 17) обходить `TurnHandle.run()`,** тому перевірка `failed`-статусу, яку робив SDK, перенесена в `agent_run_from_turn`. Якщо цього не зробити, помилка ходу тихо стане порожнім результатом — той самий клас багу, що й у правці 3.
-3. **`QFileSystemWatcher` має ліміт дескрипторів.** Тому в задачі 20 стоїть стеля `MAX_WATCHED_DIRECTORIES = 400` і повний перескан раз на 900 мс замість стеження за кожним файлом.
-4. **60 fps на канвасі (задача 15)** вмикається лише за наявності активних нод або активного ребра. Крок 7 задачі 15 — обов'язкова перевірка, що в спокої CPU не гріється.
-5. **Задача 14 змінює спосіб створення кнопок панелі,** тож тести, які лізли в `toolbar.widgetForAction`, треба оновити — це прописано кроком 7.
+1. **MCP feasibility (task 24, step 1).** If `thread_start(config={"mcp_servers": ...})` fails to register the server, use the task 28 fallback with the reference in the prompt and validation afterward. Other tasks can proceed.
+2. **Streaming (task 17) bypasses `TurnHandle.run()`.** Handle the SDK's `failed` check in `agent_run_from_turn`. Otherwise a failed turn could silently produce empty output, as in change 3.
+3. **`QFileSystemWatcher` has a handle limit.** Task 20 caps directories at `MAX_WATCHED_DIRECTORIES = 400` and performs a full scan every 900 ms instead of watching each file.
+4. **60 fps canvas updates (task 15)** run only with active nodes or an active edge. Step 7 verifies that idle CPU consumption remains low.
+5. **Task 14 changes toolbar button creation.** Update tests that use `toolbar.widgetForAction` as described in step 7.
 
-**Що навмисно НЕ входить у план:**
-- Підняття `FLOW_FORMAT_VERSION` — заборонено глобальним обмеженням.
-- Перебудова компоновки головного вікна — на grill-сесії обрано варіант без неї.
-- Скляні ефекти Mica/Acrylic — не працюють на Windows 10.
-- Ліміт кількості питань GrillMe — ви явно обрали «без ліміту».
+**Out of scope**
+- Raising `FLOW_FORMAT_VERSION`. The global constraint requires keeping the format version.
+- Rearranging the main window. The design discussion retained the existing layout.
+- Mica and Acrylic glass effects because of Windows 10 compatibility.
+- A question limit for GrillMe. The chosen design leaves the count open.

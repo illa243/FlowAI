@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QKeyEvent, QResizeEvent
+from PySide6.QtGui import QHideEvent, QKeyEvent, QResizeEvent, QShowEvent
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -18,8 +18,8 @@ from PySide6.QtWidgets import (
 )
 
 from ..workspaces import WorkspaceSession
-
-SPINNER_FRAMES = ("◐", "◓", "◑", "◒")
+from .icons import icon as load_icon
+from .motion import SPINNER_INTERVAL_MS, SpinnerIcon, reduced_motion
 
 
 class ResponsiveListWidget(QListWidget):
@@ -59,6 +59,15 @@ class ResponsiveListWidget(QListWidget):
 
 class WorkspaceListWidget(ResponsiveListWidget):
     rename_requested = Signal(str)
+    viewport_changed = Signal()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self.viewport_changed.emit()
+
+    def scrollContentsBy(self, dx: int, dy: int) -> None:
+        super().scrollContentsBy(dx, dy)
+        self.viewport_changed.emit()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if event.key() == Qt.Key.Key_F2 and self.currentItem() is not None:
@@ -94,7 +103,7 @@ class WorkspaceCard(QFrame):
         labels.addWidget(self.name_label)
         labels.addWidget(self.status_text)
 
-        self.status_icon = QLabel()
+        self.status_icon = SpinnerIcon()
         self.status_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.status_icon.setFixedWidth(24)
         self.status_icon.setObjectName("workspaceStatus")
@@ -108,8 +117,7 @@ class WorkspaceCard(QFrame):
 
         self.refresh()
 
-    def refresh(self, spinner_frame: int = 0) -> None:
-        self.setProperty("selected", self.selected)
+    def refresh(self) -> None:
         rail_state = (
             "selected"
             if self.selected
@@ -117,11 +125,14 @@ class WorkspaceCard(QFrame):
             if self.session.is_loaded
             else "idle"
         )
-        self.rail.setProperty("state", rail_state)
-        self.style().unpolish(self)
-        self.style().polish(self)
-        self.rail.style().unpolish(self.rail)
-        self.rail.style().polish(self.rail)
+        if self.property("selected") != self.selected:
+            self.setProperty("selected", self.selected)
+            self.style().unpolish(self)
+            self.style().polish(self)
+        if self.rail.property("state") != rail_state:
+            self.rail.setProperty("state", rail_state)
+            self.rail.style().unpolish(self.rail)
+            self.rail.style().polish(self.rail)
         dirty = " *" if self.session.dirty else ""
         self.name_label.setText(f"{self.session.display_name}{dirty}")
         self.name_label.setToolTip(self.session.display_name)
@@ -129,9 +140,9 @@ class WorkspaceCard(QFrame):
         self.setToolTip(
             f"{self.session.display_name}\n{self.session.path_text}\n{self.session.status_text}"
         )
-        self._update_status_icon(spinner_frame)
+        self._update_status_icon()
 
-    def _update_status_icon(self, spinner_frame: int) -> None:
+    def _update_status_icon(self) -> None:
         state = self.session.run_state
         if self.session.pending_intervention is not None and state in {
             "paused",
@@ -139,28 +150,25 @@ class WorkspaceCard(QFrame):
         }:
             icon, tooltip, visual_state = (
                 "Ⅱ",
-                "Пауза — очікує на вашу відповідь",
+                "Paused — waiting for your reply",
                 "attention",
             )
         elif state == "running":
-            icon, tooltip, visual_state = (
-                SPINNER_FRAMES[spinner_frame % len(SPINNER_FRAMES)],
-                "Виконується",
-                "running",
-            )
+            icon, tooltip, visual_state = "◐", "Running", "running"
         elif state == "failed":
-            icon, tooltip, visual_state = "✕", "Помилка виконання", "failed"
+            icon, tooltip, visual_state = "✕", "Run error", "failed"
         elif state == "paused":
-            icon, tooltip, visual_state = "Ⅱ", "Призупинено", "attention"
+            icon, tooltip, visual_state = "Ⅱ", "Paused", "attention"
         elif self.session.unread_result:
-            icon, tooltip, visual_state = "●", "Завершено — є новий результат", "unread"
+            icon, tooltip, visual_state = "●", "Completed — new result available", "unread"
         else:
             icon, tooltip, visual_state = "", self.session.status_text, "idle"
         self.status_icon.setText(icon)
         self.status_icon.setToolTip(tooltip)
-        self.status_icon.setProperty("state", visual_state)
-        self.status_icon.style().unpolish(self.status_icon)
-        self.status_icon.style().polish(self.status_icon)
+        if self.status_icon.property("state") != visual_state:
+            self.status_icon.setProperty("state", visual_state)
+            self.status_icon.style().unpolish(self.status_icon)
+            self.status_icon.style().polish(self.status_icon)
 
 
 class WorkspaceSidebar(QWidget):
@@ -176,16 +184,17 @@ class WorkspaceSidebar(QWidget):
         self._rebuilding = False
         self._pending: tuple[list[WorkspaceSession], str | None] | None = None
         self._pending_refresh_scheduled = False
-        self._spinner_frame = 0
+        self._running_items: list[tuple[QListWidgetItem, SpinnerIcon]] = []
+        self._visible_spinners: list[SpinnerIcon] = []
 
-        self.summary = QLabel("Немає активних Flow")
+        self.summary = QLabel("No active Flows")
         self.summary.setObjectName("mutedLabel")
         self.summary.hide()
 
-        self.add_button = QPushButton("＋  Додати Flow")
+        self.add_button = QPushButton(load_icon("plus"), "Add Flow")
         self.add_button.clicked.connect(self.add_requested)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Пошук проєкту…")
+        self.search.setPlaceholderText("Search projects…")
         self.search.textChanged.connect(self._apply_filter)
 
         self.list_widget = WorkspaceListWidget()
@@ -204,19 +213,19 @@ class WorkspaceSidebar(QWidget):
         layout.addWidget(self.list_widget, 1)
 
         self.spinner_timer = QTimer(self)
-        self.spinner_timer.setInterval(140)
+        self.spinner_timer.setInterval(SPINNER_INTERVAL_MS)
         self.spinner_timer.timeout.connect(self._advance_spinner)
-        self.spinner_timer.start()
+        self.list_widget.viewport_changed.connect(self.sync_motion)
 
     def set_sessions(
         self, sessions: Iterable[WorkspaceSession], selected_id: str | None
     ) -> None:
-        """Синхронізувати список середовищ без зайвого створення віджетів.
+        """Sync the workspace list without recreating unchanged widgets.
 
-        Перебудова може викликати обробку відкладених подій (наприклад,
-        події фонового запуску), а ті знову просять оновити панель. Тому
-        повторний виклик запам'ятовує останній стан і виконується в наступному
-        проході event loop. Це не дає синхронному while-loop заблокувати UI.
+        Rebuilding can dispatch pending events such as background run
+        updates, which request another refresh. Remember only the latest
+        state on reentry and handle it on the next event loop cycle.
+        This keeps a synchronous refresh loop from blocking the UI.
         """
         self._pending = (list(sessions), selected_id)
         if self._rebuilding:
@@ -262,7 +271,7 @@ class WorkspaceSidebar(QWidget):
                 card = self._cards[session.id]
                 card.session = session
                 card.selected = session.id == selected_id
-                card.refresh(self._spinner_frame)
+                card.refresh()
                 if card.selected:
                     current = item
             if current is not None:
@@ -280,6 +289,8 @@ class WorkspaceSidebar(QWidget):
         self._sessions = sessions
         self._selected_id = selected_id
         self._cards.clear()
+        self._running_items.clear()
+        self._visible_spinners.clear()
         blocked = self.list_widget.blockSignals(True)
         try:
             self.list_widget.clear()
@@ -310,24 +321,29 @@ class WorkspaceSidebar(QWidget):
         )
         parts: list[str] = []
         if running:
-            parts.append(f"Працює: {running}")
+            parts.append(f"Running: {running}")
         if attention:
-            parts.append(f"На паузі · Attention: {attention}")
-        summary = " · ".join(parts) if parts else "Немає активних Flow"
+            parts.append(f"Paused · Attention: {attention}")
+        summary = " · ".join(parts) if parts else "No active Flows"
         self.summary.setText(summary)
         self.list_widget.setToolTip(summary)
 
     def _apply_filter(self, text: str) -> None:
         query = text.strip().casefold()
+        self._running_items.clear()
         for index in range(self.list_widget.count()):
             item = self.list_widget.item(index)
-            session = self._session(str(item.data(Qt.ItemDataRole.UserRole)))
-            visible = session is not None and (
+            card = self._cards.get(str(item.data(Qt.ItemDataRole.UserRole)))
+            visible = card is not None and (
                 not query
-                or query in session.display_name.casefold()
-                or query in session.path_text.casefold()
+                or query in card.session.display_name.casefold()
+                or query in card.session.path_text.casefold()
             )
-            item.setHidden(not visible)
+            if item.isHidden() == visible:
+                item.setHidden(not visible)
+            if visible and card.session.run_state == "running":
+                self._running_items.append((item, card.status_icon))
+        self.sync_motion()
 
     def _item_clicked(self, item: QListWidgetItem) -> None:
         self.workspace_selected.emit(str(item.data(Qt.ItemDataRole.UserRole)))
@@ -339,13 +355,13 @@ class WorkspaceSidebar(QWidget):
         session_id = str(item.data(Qt.ItemDataRole.UserRole))
         menu = QMenu(self)
         actions = [
-            ("Відкрити", "open"),
-            ("Перейменувати", "rename"),
-            ("Зберегти", "save"),
-            ("Зберегти як…", "save_as"),
-            ("Показати у Провіднику", "reveal"),
-            ("Вивантажити з пам’яті", "unload"),
-            ("Прибрати зі списку", "remove"),
+            ("Open", "open"),
+            ("Rename", "rename"),
+            ("Save", "save"),
+            ("Save as…", "save_as"),
+            ("Show in File Explorer", "reveal"),
+            ("Unload from memory", "unload"),
+            ("Remove from list", "remove"),
         ]
         for label, key in actions:
             action = menu.addAction(label)
@@ -354,13 +370,35 @@ class WorkspaceSidebar(QWidget):
         if chosen is not None:
             self.action_requested.emit(session_id, str(chosen.data()))
 
-    def _advance_spinner(self) -> None:
-        self._spinner_frame = (self._spinner_frame + 1) % len(SPINNER_FRAMES)
-        for card in self._cards.values():
-            if card.session.run_state == "running":
-                card._update_status_icon(self._spinner_frame)
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        self.sync_motion()
 
-    def _session(self, session_id: str) -> WorkspaceSession | None:
-        return next(
-            (session for session in self._sessions if session.id == session_id), None
-        )
+    def hideEvent(self, event: QHideEvent) -> None:
+        self.spinner_timer.stop()
+        super().hideEvent(event)
+
+    def sync_motion(self) -> None:
+        # Recompute visibility when the user scrolls or the list changes.
+        # A tick no longer scans every workspace or changes the text.
+        self._visible_spinners.clear()
+        if self._running_items and self.isVisible() and not self.window().isMinimized():
+            viewport = self.list_widget.viewport().rect()
+            animated = not reduced_motion(self)
+            for item, icon in self._running_items:
+                if icon.animated != animated:
+                    icon.animated = animated
+                    icon.update()
+                if animated and self.list_widget.visualItemRect(item).intersects(
+                    viewport
+                ):
+                    self._visible_spinners.append(icon)
+        if self._visible_spinners:
+            if not self.spinner_timer.isActive():
+                self.spinner_timer.start()
+        else:
+            self.spinner_timer.stop()
+
+    def _advance_spinner(self) -> None:
+        for icon in self._visible_spinners:
+            icon.update()

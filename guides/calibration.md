@@ -1,63 +1,64 @@
-# Калібрація Flow
+# Flow calibration
 
-Нода **Calibration Stop** (у Flow її можна назвати `Optimizer`) аналізує
-невдалий прохід перед повторним запуском виконавця. Вона може окремо оцінити
-ефективність Executor і якість перевірки QA.
+**Calibration Stop** analyzes a rejected attempt before the executor retries.
+It can assess executor efficiency and QA quality separately. The node type is
+`calibrator`. Some Flows name this node `Optimizer`.
 
-Звірено з кодом 3 вересня 2026 року; тип ноди — `calibrator`.
+## Set up the route
 
-## Як увімкнути
+1. Add **Calibration Stop** to the canvas.
+2. Connect `Result.FALSE → Calibration Stop → Task Executor`. The retry
+   context follows this route. Remove any direct FALSE edge from the same
+   Result to the executor.
+3. Choose **Pause after FALSE** in Parameters. Set it to `1` to analyze the
+   first rejection. The default threshold is `2`.
+4. Use **AutoSkip** to bypass the analysis temporarily. The node forwards the
+   retry context immediately without a model call, report or intervention.
 
-1. Додайте на полотно ноду Calibration Stop.
-2. З'єднайте **FALSE** блока Result із Calibration Stop, а її вихід — з
-   Executor. Так повторний прохід явно продовжується лише після завершення
-   аналізу або відповіді користувача.
-3. У полі «Зупиняти після FALSE №» задайте поріг. `1` означає зупинку на
-   першому відхиленні.
-4. Якщо аналіз тимчасово не потрібен, увімкніть **AutoSkip**. Нода не викличе
-   модель, не створить звіт чи intervention і не затримає повторний прохід.
+After **Retry without edits** or **Apply edits**, the next rejection triggers
+analysis again.
 
-Не з'єднуйте Result.FALSE напряму з Executor, якщо підключено Calibration Stop.
-Retry-контекст проходить маршрутом `Result.FALSE → Calibration Stop → Executor`.
-Після «Хай спробує сам» або застосування правок наступний FALSE знову запускає
-аналіз.
+## What the engine sends
 
-## Що відбувається при зупинці
+The engine supplies the current task, the QA verdict, the configurations of
+the nodes in `reviewed_nodes` and their actual steps, durations, skills and
+generated files. If Work Reviewer is active, it attaches `work-review.md`.
 
-1. Рушій передає поточне завдання, вердикт QA, конфігурацію нод із
-   `reviewed_nodes`, їхні фактичні кроки, тривалість, скіли та створені файли.
-2. Якщо активний Work Reviewer, `work-review.md` додається як вкладення.
-3. Агент повертає `node_reviews`: score 0–100, висновок, фактичні дії, докази,
-   коротші альтернативи, очікуваний виграш і рекомендації для кожної ноди.
-4. Для конфігурації Executor + QA застосовними є лише
-   `Executor.instructions`, `QA.instructions` і `QA.prompt`. Решта порад
-   залишається текстом.
-5. Звіт зберігається у `runs/<час>/calibration.json` разом із чекпоінтом.
+The agent returns a `node_reviews` entry for each node with a score from 0
+to 100, an assessment, actions taken, evidence, shorter alternatives, expected
+benefits and recommendations. In an Executor + QA setup, automatic changes
+are restricted to `Executor.instructions`, `QA.instructions` and `QA.prompt`.
+Other recommendations remain advisory.
 
-## Вікно
+The run directory contains `runs/<timestamp>/calibration.json` and the
+checkpoint.
 
-**Чому відхилено** показує пункти по одному й поле «Ваше бачення
-виправлення». Написане тут передається у Regenerate Prompt як рішення.
+## Review proposed changes
 
-**Пропоновані правки** показує окремі секції для всіх нод із
-`reviewed_nodes`, score, рекомендації та відповідні split-diff. Якщо для ноди
-немає diff, секція явно показує «Правки не рекомендовані». Кожну правку можна
-вимкнути; правки з невідомим або застарілим `node_id` не застосовуються.
+**Why it failed** shows individual findings and a feedback field labeled
+**How should this be fixed?**. Regenerate Prompt treats this feedback as
+a user decision.
 
-## Кнопки
+**Proposed edits** has one section for every node in `reviewed_nodes`. It
+shows the score, recommendations and side-by-side differences. **No changes
+recommended** indicates that a node has no diff. Clear the checkbox next to
+any edit you want to skip. An unknown or obsolete `node_id` cannot receive edits.
 
-- **Застосувати правки** — записує відмічене, обнуляє лічильник задачі й
-  запускає її повторно.
-- **Хай спробує сам** — нічого не записує та продовжує переробку.
-- **Regenerate Prompt** — запускає GrillMe зі звітом, нотатками й файлами.
-- **Зупинити Flow** — скасовує запуск і прибирає чекпоінт.
+## Choose an action
 
-Відхилення/закриття діалогу калібрації також скасовує запуск і прибирає
-checkpoint. Це відрізняється від X/Esc у вікнах Result confirmation та Retry
-Attention, де пауза зберігається, і від кнопки Stop на головній панелі, яка
-зберігає прогрес для продовження. Файли результатів залишаються на диску.
+| Action | Effect |
+| --- | --- |
+| Apply edits | Write the selected changes, reset the task counter and retry |
+| Retry without edits | Keep the current files and continue the revision |
+| Regenerate Prompt | Launch GrillMe with the report, notes and files |
+| Stop Flow | Cancel the run and remove the checkpoint |
 
-## Скіли
+**Closing the calibration dialog cancels the run and removes its checkpoint.**
+Result confirmation and Retry Attention keep the run paused when you press Esc
+or close the window. The main toolbar's Stop command saves resumable progress.
+Generated files remain on disk in each case.
 
-Закріплені за нодою скіли передаються Codex як `SkillInput` і доступні агенту
-до першого кроку. Системні скіли не можна редагувати або видаляти.
+## Skills
+
+Codex receives pinned skills as `SkillInput` before its first step. System
+skills cannot be edited or deleted.

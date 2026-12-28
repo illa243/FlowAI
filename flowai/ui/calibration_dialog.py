@@ -34,14 +34,14 @@ EFFORTS = ["none", "low", "medium", "high", "xhigh", "max"]
 
 
 class _BannerLabel(QLabel):
-    """Банер звіту з явним станом видимості навіть до показу діалогу."""
+    """Report banner with explicit visibility even before the dialog opens."""
 
     def isVisible(self) -> bool:
         return not self.isHidden()
 
 
 class RejectionPointCard(QFrame):
-    """Один пункт відхилення з полем для бачення користувача."""
+    """One review issue with a field for the user's proposed fix."""
 
     def __init__(
         self, point: RejectionPoint, index: int, parent: QWidget | None = None
@@ -98,7 +98,7 @@ class RejectionPointCard(QFrame):
                     layout.addWidget(preview)
 
         self.note = QPlainTextEdit(point.user_note)
-        self.note.setPlaceholderText("Ваше бачення виправлення")
+        self.note.setPlaceholderText("How should this be fixed?")
         self.note.setMaximumHeight(80)
         layout.addWidget(self.note)
 
@@ -107,7 +107,7 @@ class RejectionPointCard(QFrame):
 
 
 class CalibrationDialog(AnimatedDialog):
-    """Пояснення відхилення та пропоновані правки на двох вкладках."""
+    """Show the reasons for rejection and proposed edits on separate tabs."""
 
     def __init__(
         self,
@@ -133,12 +133,12 @@ class CalibrationDialog(AnimatedDialog):
         self.node_section_titles: dict[str, QLabel] = {}
         self.node_section_frames: dict[str, QFrame] = {}
 
-        self.setWindowTitle(f"Відхилено: {report.task_title}")
+        self.setWindowTitle(f"Rejected: {report.task_title}")
         self.setMinimumSize(1040, 720)
 
         root = QVBoxLayout(self)
         heading = QLabel(
-            f"«{report.task_title}» — спроба {report.attempt} із порогом "
+            f"“{report.task_title}” — attempt {report.attempt} with a threshold of "
             f"{report.threshold}"
         )
         heading.setObjectName("sectionTitle")
@@ -150,15 +150,15 @@ class CalibrationDialog(AnimatedDialog):
         self.error_banner.setVisible(bool(report.analysis_error))
         if report.analysis_error:
             self.error_banner.setText(
-                f"Аналіз скілів не завершився: {report.analysis_error}"
+                f"Skill analysis did not finish: {report.analysis_error}"
             )
         root.addWidget(self.error_banner)
 
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_points_tab(), "Чому відхилено")
+        self.tabs.addTab(self._build_points_tab(), "Why it failed")
         self.tabs.addTab(
             self._build_edits_tab(),
-            f"Пропоновані правки ({len(report.edits)})",
+            f"Proposed edits ({len(report.edits)})",
         )
         self.tabs.setCurrentIndex(0)
         root.addWidget(self.tabs, 1)
@@ -192,19 +192,19 @@ class CalibrationDialog(AnimatedDialog):
         area, layout = self._scrolled()
         self.edits_layout = layout
         if self.report.root_cause.strip():
-            cause = QLabel(f"Причина: {self.report.root_cause}")
+            cause = QLabel(f"Cause: {self.report.root_cause}")
             cause.setWordWrap(True)
             layout.addWidget(cause)
         if self.report.skills_used:
             used = QLabel(
-                "Агент працював зі скілами: "
+                "Skills used by the agent: "
                 + ", ".join(self.report.skills_used)
             )
             used.setObjectName("mutedLabel")
             used.setWordWrap(True)
             layout.addWidget(used)
         if self.report.skills_missing:
-            missing = QLabel("Рев'ювер радить закріпити за блоком:")
+            missing = QLabel("The reviewer recommends pinning these skills to the node:")
             layout.addWidget(missing)
             for name in self.report.skills_missing:
                 box = QCheckBox(name)
@@ -251,7 +251,7 @@ class CalibrationDialog(AnimatedDialog):
             or not edit.node_id
         ]
         if remaining:
-            heading = QLabel("Інші правки")
+            heading = QLabel("Other edits")
             heading.setObjectName("sectionTitle")
             layout.addWidget(heading)
             for edit in remaining:
@@ -260,7 +260,7 @@ class CalibrationDialog(AnimatedDialog):
                 layout.addWidget(view)
 
         if not node_ids and not remaining:
-            empty = QLabel("Рев'ювер не запропонував конкретних правок.")
+            empty = QLabel("The reviewer did not propose any specific edits.")
             empty.setObjectName("mutedLabel")
             layout.addWidget(empty)
         layout.addStretch()
@@ -282,7 +282,7 @@ class CalibrationDialog(AnimatedDialog):
         section.setSpacing(SPACE["xs"])
 
         fallback = review.node_title if review is not None else node_id
-        title_text = self.node_titles.get(node_id, fallback or "Невідома нода")
+        title_text = self.node_titles.get(node_id, fallback or "Unknown node")
         title = QLabel(title_text)
         title.setObjectName("sectionTitle")
         section.addWidget(title)
@@ -290,7 +290,7 @@ class CalibrationDialog(AnimatedDialog):
         self.node_section_frames[node_id] = frame
 
         if review is not None:
-            score = QLabel(f"Оцінка ефективності: {review.score}/100")
+            score = QLabel(f"Efficiency score: {review.score}/100")
             score.setObjectName("mutedLabel")
             section.addWidget(score)
             if review.summary:
@@ -300,18 +300,18 @@ class CalibrationDialog(AnimatedDialog):
             for finding in review.findings:
                 parts = [f"[{finding.assessment}] {finding.action}".strip()]
                 if finding.evidence:
-                    parts.append(f"Доказ: {finding.evidence}")
+                    parts.append(f"Evidence: {finding.evidence}")
                 if finding.better_alternative:
-                    parts.append(f"Краще: {finding.better_alternative}")
+                    parts.append(f"Alternative: {finding.better_alternative}")
                 if finding.expected_gain:
-                    parts.append(f"Виграш: {finding.expected_gain}")
+                    parts.append(f"Expected benefit: {finding.expected_gain}")
                 finding_label = QLabel("\n".join(parts))
                 finding_label.setWordWrap(True)
                 finding_label.setObjectName("mutedLabel")
                 section.addWidget(finding_label)
             if review.recommendations:
                 recommendations = QLabel(
-                    "Рекомендації:\n"
+                    "Recommendations:\n"
                     + "\n".join(f"• {item}" for item in review.recommendations)
                 )
                 recommendations.setWordWrap(True)
@@ -323,33 +323,35 @@ class CalibrationDialog(AnimatedDialog):
                 self.diff_views.append(view)
                 section.addWidget(view)
         else:
-            empty = QLabel("Правки не рекомендовані")
+            empty = QLabel("No changes recommended")
             empty.setObjectName("mutedLabel")
             section.addWidget(empty)
         layout.addWidget(frame)
 
     def _build_buttons(self, models: list[str]) -> QHBoxLayout:
         row = QHBoxLayout()
-        self.apply_button = AnimatedButton("Застосувати правки", "primary")
+        self.apply_button = AnimatedButton("Apply edits", "primary")
         self.apply_button.setEnabled(bool(self.report.accepted_edits()))
         self.apply_button.clicked.connect(lambda: self._decide("apply"))
         row.addWidget(self.apply_button)
 
-        self.retry_button = AnimatedButton("Хай спробує сам", "secondary")
+        self.retry_button = AnimatedButton("Retry without edits", "secondary")
         self.retry_button.clicked.connect(lambda: self._decide("retry"))
         row.addWidget(self.retry_button)
         row.addStretch()
 
         self.model_combo = QComboBox()
         self.model_combo.addItems(models)
+        if self.model and self.model_combo.findText(self.model) < 0:
+            self.model_combo.addItem(self.model)
         self.model_combo.setCurrentText(self.model)
-        row.addWidget(QLabel("Модель"))
+        row.addWidget(QLabel("Model"))
         row.addWidget(self.model_combo)
 
         self.effort_combo = QComboBox()
         self.effort_combo.addItems(EFFORTS)
         self.effort_combo.setCurrentText(self.effort)
-        row.addWidget(QLabel("Складність"))
+        row.addWidget(QLabel("Reasoning effort"))
         row.addWidget(self.effort_combo)
 
         self.regenerate_button = AnimatedButton("Regenerate Prompt", "primary")
@@ -358,7 +360,7 @@ class CalibrationDialog(AnimatedDialog):
         )
         row.addWidget(self.regenerate_button)
 
-        stop = AnimatedButton("Зупинити Flow", "ghost")
+        stop = AnimatedButton("Stop Flow", "ghost")
         stop.clicked.connect(lambda: self._decide("stop"))
         row.addWidget(stop)
         return row
@@ -368,7 +370,7 @@ class CalibrationDialog(AnimatedDialog):
         return [box.text() for box in self.skill_boxes if box.isChecked()]
 
     def commit_notes(self) -> None:
-        """Перенести написане користувачем у звіт перед закриттям."""
+        """Copy user feedback into the report before closing."""
         for card in self.point_cards:
             card.commit()
 

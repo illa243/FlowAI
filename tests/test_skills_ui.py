@@ -31,8 +31,8 @@ def make_skill(root: Path, name: str, description: str) -> Path:
 
 
 def test_page_groups_skills_into_sections(tmp_path: Path) -> None:
-    make_skill(tmp_path, "image-cutout", "Прибирає фон")
-    make_skill(tmp_path, "develop-web-game", "Робить гру")
+    make_skill(tmp_path, "image-cutout", "Removes backgrounds")
+    make_skill(tmp_path, "develop-web-game", "Builds a game")
     page = SkillsPage(root=tmp_path, categories_path=tmp_path / "cat.json")
     page.set_category("image-cutout", "Images")
     page.refresh()
@@ -44,7 +44,7 @@ def test_page_groups_skills_into_sections(tmp_path: Path) -> None:
 
 
 def test_page_shows_the_skill_text_when_selected(tmp_path: Path) -> None:
-    make_skill(tmp_path, "birds-map", "Розкладає карту")
+    make_skill(tmp_path, "birds-map", "Arranges the map")
     page = SkillsPage(root=tmp_path, categories_path=tmp_path / "cat.json")
     page.refresh()
     section = page.tree.topLevelItem(0)
@@ -55,7 +55,7 @@ def test_page_shows_the_skill_text_when_selected(tmp_path: Path) -> None:
 
 
 def test_page_refuses_to_delete_a_system_skill(tmp_path: Path) -> None:
-    make_skill(tmp_path / ".system", "imagegen", "Картинки")
+    make_skill(tmp_path / ".system", "imagegen", "Images")
     page = SkillsPage(root=tmp_path, categories_path=tmp_path / "cat.json")
     page.refresh()
     section = page.tree.topLevelItem(0)
@@ -64,7 +64,7 @@ def test_page_refuses_to_delete_a_system_skill(tmp_path: Path) -> None:
 
 
 def test_page_enables_delete_for_a_user_skill(tmp_path: Path) -> None:
-    make_skill(tmp_path, "birds-map", "Карта")
+    make_skill(tmp_path, "birds-map", "Map")
     page = SkillsPage(root=tmp_path, categories_path=tmp_path / "cat.json")
     page.refresh()
     section = page.tree.topLevelItem(0)
@@ -73,7 +73,7 @@ def test_page_enables_delete_for_a_user_skill(tmp_path: Path) -> None:
 
 
 def test_category_is_persisted(tmp_path: Path) -> None:
-    make_skill(tmp_path, "image-cutout", "Фон")
+    make_skill(tmp_path, "image-cutout", "Background")
     target = tmp_path / "cat.json"
     page = SkillsPage(root=tmp_path, categories_path=target)
     page.set_category("image-cutout", "Images")
@@ -81,7 +81,7 @@ def test_category_is_persisted(tmp_path: Path) -> None:
 
 
 def test_settings_dialog_has_two_tabs() -> None:
-    dialog = WorkflowSettingsDialog(Workflow(name="Тест"))
+    dialog = WorkflowSettingsDialog(Workflow(name="Test"))
     assert isinstance(dialog.tabs, QTabWidget)
     assert [dialog.tabs.tabText(index) for index in range(dialog.tabs.count())] == [
         "Flow",
@@ -90,9 +90,9 @@ def test_settings_dialog_has_two_tabs() -> None:
 
 
 def test_settings_dialog_still_saves_the_workflow_name() -> None:
-    dialog = WorkflowSettingsDialog(Workflow(name="Тест"))
-    dialog.name_edit.setText("Нова назва")
-    assert dialog.name_edit.text() == "Нова назва"
+    dialog = WorkflowSettingsDialog(Workflow(name="Test"))
+    dialog.name_edit.setText("New name")
+    assert dialog.name_edit.text() == "New name"
     assert dialog.additional_folders() == []
 
 

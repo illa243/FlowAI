@@ -71,18 +71,18 @@ class ThreadAwareMainWindow(MainWindow):
 
 
 def schema_aware_responder(call: dict) -> str:
-    """Фейковий агент, який відповідає за схемою, вказаною в промпті."""
+    """Fake agent that follows the response schema specified in the prompt."""
     prompt = call["prompt"]
     if '"verdict"' in prompt:
         return json.dumps(
-            {"verdict": True, "score": 95, "reason": "Готово", "must_fix": []},
+            {"verdict": True, "score": 95, "reason": "Done", "must_fix": []},
             ensure_ascii=False,
         )
     if '"improved_prompt"' in prompt:
         return json.dumps(
-            {"improved_prompt": "Уточнена задача", "notes": []}, ensure_ascii=False
+            {"improved_prompt": "Refined task", "notes": []}, ensure_ascii=False
         )
-    return "Готовий результат"
+    return "Finished result"
 
 
 class MouseEventStub:
@@ -169,7 +169,7 @@ def test_f2_requests_rename_for_selected_node_and_workspace() -> None:
     view.keyPressEvent(node_event)
     assert renamed_nodes == [node]
 
-    session = WorkspaceSession("Проєкт")
+    session = WorkspaceSession("Project")
     sidebar = WorkspaceSidebar()
     sidebar.set_sessions([session], session.id)
     renamed_sessions: list[str] = []
@@ -186,7 +186,7 @@ def test_f2_requests_rename_for_selected_node_and_workspace() -> None:
 
 def test_workspace_sidebar_reuses_cards_for_state_updates() -> None:
     application()
-    session = WorkspaceSession("Проєкт")
+    session = WorkspaceSession("Project")
     sidebar = WorkspaceSidebar()
     sidebar.set_sessions([session], session.id)
     card = sidebar._cards[session.id]
@@ -195,7 +195,7 @@ def test_workspace_sidebar_reuses_cards_for_state_updates() -> None:
     sidebar.set_sessions([session], session.id)
 
     assert sidebar._cards[session.id] is card
-    assert card.status_text.text() == "Виконується"
+    assert card.status_text.text() == "Running"
     sidebar.spinner_timer.stop()
     sidebar.deleteLater()
 
@@ -204,7 +204,7 @@ def test_reentrant_sidebar_refresh_is_deferred(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     application()
-    session = WorkspaceSession("Проєкт")
+    session = WorkspaceSession("Project")
     sidebar = WorkspaceSidebar()
     original_sync = sidebar._sync_sessions
     sync_calls: list[bool] = []
@@ -229,7 +229,7 @@ def test_reentrant_sidebar_refresh_is_deferred(
 
 def test_run_worker_throttles_activity_bursts_but_keeps_completion() -> None:
     application()
-    worker = RunWorker("session", Workflow(name="Тест"), None)
+    worker = RunWorker("session", Workflow(name="Test"), None)
     messages: list[tuple[str, str, object]] = []
     worker.message.connect(
         lambda session_id, message_type, payload: messages.append(
@@ -275,7 +275,7 @@ def test_resume_acknowledges_intervention_responses_only_once(
     session.checkpoint = RunCheckpoint(started=True)
     session.intervention_responses["result-1"] = {
         "action": "continue_with_feedback",
-        "note": "Виправ лише один раз",
+        "note": "Fix only once",
     }
 
     window.run_workflow(resume=True)
@@ -360,7 +360,7 @@ def test_a_long_log_never_rebuilds_the_whole_panel(
     )
     monkeypatch.setattr(window.log_panel, "append_entry", appended.append)
 
-    padding = "х" * 4_000
+    padding = "x" * 4_000
     for index in range(400):
         window._handle_run_event(
             session.id,
@@ -538,10 +538,10 @@ def test_dock_layers_are_compact_and_keep_only_controls() -> None:
     visible_texts = {
         label.text() for label in window.findChildren(QLabel) if not label.isHidden()
     }
-    assert "Робочі середовища" not in visible_texts
-    assert "Додати ноду" not in visible_texts
-    assert "Властивості" not in visible_texts
-    assert "З'єднання" not in visible_texts
+    assert "Workspaces" not in visible_texts
+    assert "Add node" not in visible_texts
+    assert "Properties" not in visible_texts
+    assert "Connection" not in visible_texts
     assert len(window.node_buttons) == 8
     assert any("Tasks Manager" in button.text() for button in window.node_buttons)
     assert {button.button_color for button in window.node_buttons} == set(
@@ -714,13 +714,13 @@ def test_pause_button_pauses_and_resumes_a_running_flow() -> None:
     window.pause_workflow()
 
     assert session.run_state == "paused"
-    assert worker.pauses == ["Flow призупинено користувачем"]
+    assert worker.pauses == ["User paused the Flow"]
     assert window.pause_action.text() == "▶ Resume"
 
     window.pause_workflow()
 
     assert session.run_state == "running"
-    assert worker.resumes == ["Flow продовжено користувачем"]
+    assert worker.resumes == ["User resumed the Flow"]
     assert window.pause_action.text() == "Ⅱ Pause"
     session.run_worker = None
     session.run_thread = None
@@ -744,7 +744,7 @@ def test_attention_is_shown_as_pause_and_stop_is_available() -> None:
 
     window._update_workspace_actions()
 
-    assert session.status_text == "Пауза — очікує на вашу відповідь"
+    assert session.status_text == "Paused — waiting for your reply"
     assert "Attention" in window.pause_action.text()
     assert window.pause_action.isEnabled() is True
     assert window.stop_action.isEnabled() is True
@@ -942,7 +942,7 @@ def test_close_requests_resumable_stop_for_every_running_project(monkeypatch) ->
     window.closeEvent(event)
 
     assert event.isAccepted() is False
-    assert worker.calls and "збереженням progress" in worker.calls[0]
+    assert worker.calls and "saving progress" in worker.calls[0]
     assert session.stop_pending is True
     assert window._close_when_flows_stop is True
     session.run_thread = None
@@ -969,7 +969,7 @@ def test_workspace_and_node_docks_can_expand_horizontally() -> None:
     node_text = " ".join(
         label.text() for label in window.nodes_dock.findChildren(QLabel)
     )
-    assert "Натисніть порт" not in node_text
+    assert "Click a port" not in node_text
     assert "Delete —" not in node_text
     window.close()
 
@@ -1097,11 +1097,11 @@ def test_workflow_settings_manage_project_folders() -> None:
 
 def test_workspace_card_separates_selection_and_run_status() -> None:
     application()
-    session = WorkspaceSession("Фоновий Flow")
+    session = WorkspaceSession("Background Flow")
     unloaded = WorkspaceCard(session, selected=False)
     assert unloaded.rail.property("state") == "idle"
 
-    session.workflow = Workflow(name="Фоновий Flow")
+    session.workflow = Workflow(name="Background Flow")
     session.load_state = "loaded"
     session.run_state = "running"
     background = WorkspaceCard(session, selected=False)
@@ -1111,13 +1111,13 @@ def test_workspace_card_separates_selection_and_run_status() -> None:
     selected = WorkspaceCard(session, selected=True)
     assert selected.property("selected") is True
     assert selected.rail.property("state") == "selected"
-    assert selected.status_icon.toolTip() == "Виконується"
+    assert selected.status_icon.toolTip() == "Running"
 
     session.run_state = "paused"
     session.pending_intervention = {"type": "result_confirmation"}
     attention = WorkspaceCard(session, selected=True)
     assert attention.status_icon.text() == "Ⅱ"
-    assert "Пауза" in attention.status_icon.toolTip()
+    assert "Pause" in attention.status_icon.toolTip()
 
 
 def test_switching_workspaces_preserves_each_flow_state() -> None:
@@ -1128,10 +1128,10 @@ def test_switching_workspaces_preserves_each_flow_state() -> None:
     window.new_workflow()
     first = window.current_workspace
     assert first is not None
-    first.workflow.name = "Перший"
-    first.display_name = "Перший"
+    first.workflow.name = "First"
+    first.display_name = "First"
     window._mark_dirty()
-    window._append_session_log(first, "Журнал першого")
+    window._append_session_log(first, "Log for the first project")
 
     window.new_workflow()
     second = window.current_workspace
@@ -1139,13 +1139,13 @@ def test_switching_workspaces_preserves_each_flow_state() -> None:
     window.select_workspace(first.id)
 
     assert window.current_workspace is first
-    assert window.scene.workflow.name == "Перший"
-    assert "Журнал першого" in window.log_panel.view.toPlainText()
+    assert window.scene.workflow.name == "First"
+    assert "Log for the first project" in window.log_panel.view.toPlainText()
     assert window.workspace_sidebar.list_widget.count() == 2
 
-    window._set_workspace_name(first, "Перейменований проєкт")
-    assert first.display_name == "Перейменований проєкт"
-    assert first.workflow.name == "Перейменований проєкт"
+    window._set_workspace_name(first, "Renamed project")
+    assert first.display_name == "Renamed project"
+    assert first.workflow.name == "Renamed project"
     assert first.custom_name is True
 
     first.dirty = False
@@ -1244,9 +1244,15 @@ def test_agent_prompt_event_keeps_large_text_out_of_the_ui_log() -> None:
 
     window.log_panel.flush_log()
     visible = window.log_panel.view.toPlainText()
-    assert "промпт сформовано; вкладень: 2" in visible
+    assert "prompt ready with 2 attachments" in visible
     assert "secret-instructions" not in visible
     assert "large-prompt" not in visible
+    window._handle_run_event(
+        session.id,
+        {"type": "agent_prompt", "node_title": "Executor", "attachments": ["one.png"]},
+    )
+    window.log_panel.flush_log()
+    assert "prompt ready with 1 attachment." in window.log_panel.view.toPlainText()
     session.dirty = False
     window.dirty = False
     window.close()
@@ -1265,7 +1271,7 @@ def test_result_node_exposes_true_false_and_exhausted_ports() -> None:
     assert item.output_ports["false"].label.startswith("FALSE")
     assert item.output_ports["exhausted"].label.startswith("EXHAUSTED")
 
-    # Блок-спостерігач не бере участі в маршруті.
+    # The observer stays outside the route.
     sidecar = scene.node_items[watcher.id]
     assert sidecar.output_ports == {}
     assert sidecar.input_port is None
@@ -1381,10 +1387,10 @@ def test_node_selection_and_move_updates_flush_after_interaction() -> None:
 
 
 def test_dragging_multi_selection_flushes_once_after_interaction() -> None:
-    """Qt рухає всі вибрані ноди, але зміна моделі має бути однією на жест.
+    """Qt moves all selected nodes. Emit one model change per gesture.
 
-    Інакше кожна невибрана під курсором нода емітить model_changed на кожну
-    подію руху миші, а це тягне за собою перебудову сайдбару й заголовка.
+    Otherwise each selected node outside the cursor emits model_changed on
+    every mouse move, which rebuilds the sidebar and window title.
     """
     application()
     dragged = FlowNode.create("executor", 0, 0)
@@ -1404,7 +1410,7 @@ def test_dragging_multi_selection_flushes_once_after_interaction() -> None:
         dragged_item.setPos(offset, offset)
         companion_item.setPos(400 + offset, offset)
 
-    assert changes == [], "Під час жесту модель не має емітити зміни"
+    assert changes == [], "The model must not emit changes during a drag"
     scene.end_node_interaction(dragged_item)
     assert changes == [True]
     assert (dragged.x, dragged.y) == (50.0, 50.0)
@@ -1412,7 +1418,7 @@ def test_dragging_multi_selection_flushes_once_after_interaction() -> None:
 
 
 def test_drag_disables_node_shadow_and_restores_it() -> None:
-    """Тінь — розмиття на кожен кадр, тож на час перетягування вона вимикається."""
+    """Disable shadows during a drag to avoid blurring every frame."""
     application()
     dragged = FlowNode.create("executor", 0, 0)
     idle = FlowNode.create("task_reviewer", 400, 0)
@@ -1448,35 +1454,35 @@ def test_drag_disables_shadows_of_the_whole_selection() -> None:
 
 
 def test_task_editors_are_reused_instead_of_rebuilt() -> None:
-    """Перестворення редакторів завдань блокувало UI-потік на десятки мс."""
+    """Rebuilding task editors used to block the UI thread for tens of milliseconds."""
     application()
     widget = ManagedTasksWidget()
     widget.set_tasks(
         [
-            {"id": "t1", "prompt": "Перше", "attachments": []},
-            {"id": "t2", "prompt": "Друге", "attachments": []},
+            {"id": "t1", "prompt": "First", "attachments": []},
+            {"id": "t2", "prompt": "Second", "attachments": []},
         ]
     )
     first, second = widget.sections
 
     widget.set_tasks(
         [
-            {"id": "t1", "prompt": "Оновлене", "attachments": []},
-            {"id": "t2", "prompt": "Друге", "attachments": []},
+            {"id": "t1", "prompt": "Updated", "attachments": []},
+            {"id": "t2", "prompt": "Second", "attachments": []},
         ]
     )
     assert widget.sections[0] is first
     assert widget.sections[1] is second
-    assert widget.sections[0].prompt.toPlainText() == "Оновлене"
+    assert widget.sections[0].prompt.toPlainText() == "Updated"
     assert [item["id"] for item in widget.tasks()] == ["t1", "t2"]
 
-    widget.set_tasks([{"id": "t1", "prompt": "Одне", "attachments": []}])
+    widget.set_tasks([{"id": "t1", "prompt": "One", "attachments": []}])
     assert widget.sections == [first]
 
     widget.set_tasks(
         [
-            {"id": "t1", "prompt": "Одне", "attachments": []},
-            {"id": "t3", "prompt": "Третє", "attachments": []},
+            {"id": "t1", "prompt": "One", "attachments": []},
+            {"id": "t3", "prompt": "Third", "attachments": []},
         ]
     )
     assert widget.sections[0] is first
@@ -1489,7 +1495,7 @@ def test_reselecting_tasks_manager_keeps_its_editors() -> None:
     application()
     node = FlowNode.create("tasks_manager")
     node.config["tasks"] = [
-        {"id": f"t{index}", "prompt": f"Завдання {index}", "attachments": []}
+        {"id": f"t{index}", "prompt": f"Task {index}", "attachments": []}
         for index in range(8)
     ]
     inspector = Inspector()
@@ -1505,7 +1511,7 @@ def test_reselecting_tasks_manager_keeps_its_editors() -> None:
 
 def test_generated_files_dialog_is_dark_and_not_striped() -> None:
     application()
-    session = WorkspaceSession(display_name="Тест")
+    session = WorkspaceSession(display_name="Test")
     session.generated_file_groups = [
         {
             "node_id": "abc123",
@@ -1528,14 +1534,14 @@ def test_generated_files_dialog_is_dark_and_not_striped() -> None:
 def test_tasks_node_keeps_seconds_in_states() -> None:
     application()
     scene = FlowScene()
-    workflow = Workflow(name="Черга")
+    workflow = Workflow(name="Queue")
     manager = FlowNode.create("tasks_manager")
-    manager.config["tasks"] = [{"id": "t1", "prompt": "Перше", "attachments": []}]
+    manager.config["tasks"] = [{"id": "t1", "prompt": "First", "attachments": []}]
     workflow.nodes = [manager]
     scene.set_workflow(workflow)
     scene.set_task_states(
         manager.id,
-        [{"id": "t1", "title": "Перше", "status": "completed", "seconds": 12.5}],
+        [{"id": "t1", "title": "First", "status": "completed", "seconds": 12.5}],
     )
     item = scene.node_items[manager.id]
     assert item.task_states[0]["seconds"] == 12.5
@@ -1544,7 +1550,7 @@ def test_tasks_node_keeps_seconds_in_states() -> None:
 def test_result_node_has_three_ports_and_attempt_field() -> None:
     application()
     scene = FlowScene()
-    workflow = Workflow(name="Тест")
+    workflow = Workflow(name="Test")
     result = FlowNode.create("result")
     workflow.nodes = [result]
     scene.set_workflow(workflow)
@@ -1565,21 +1571,21 @@ def test_run_with_failed_tasks_reports_partial_success() -> None:
     assert session is not None
     session.task_states = {
         "n1": [
-            {"id": "t1", "title": "Перше", "status": "completed", "seconds": 1.0},
-            {"id": "t2", "title": "Друге", "status": "failed", "seconds": 2.0},
+            {"id": "t1", "title": "First", "status": "completed", "seconds": 1.0},
+            {"id": "t2", "title": "Second", "status": "failed", "seconds": 2.0},
         ]
     }
     window._run_completed(session.id, None)
     assert session.run_state == "completed_with_failures"
     session.dirty = False
-    assert session.status_text == "Виконано з провалами"
+    assert session.status_text == "Completed with failures"
     window.dirty = False
     window.close()
 
 
 def test_stats_dialog_lists_nodes_with_time_and_tokens() -> None:
     application()
-    session = WorkspaceSession(display_name="Тест")
+    session = WorkspaceSession(display_name="Test")
     session.run_events = [
         {
             "type": "node_finished",
@@ -1602,7 +1608,7 @@ def test_stats_dialog_lists_nodes_with_time_and_tokens() -> None:
 
 def test_results_dialog_shows_final_files_only() -> None:
     application()
-    session = WorkspaceSession(display_name="Тест")
+    session = WorkspaceSession(display_name="Test")
     session.generated_file_groups = [
         {
             "node_id": "n1",
@@ -1626,7 +1632,7 @@ def test_results_dialog_renders_image_results_as_large_previews(
     pixmap = QPixmap(640, 360)
     pixmap.fill(Qt.GlobalColor.cyan)
     assert pixmap.save(str(image_path))
-    session = WorkspaceSession(display_name="Тест")
+    session = WorkspaceSession(display_name="Test")
     session.generated_file_groups = [
         {
             "node_id": "n1",
@@ -1760,7 +1766,7 @@ def test_node_displays_live_and_completed_runtime() -> None:
     scene.set_node_runtime(node.id, 4.25)
     scene.set_node_status(node.id, "success")
     assert scene._running_timer.isActive() is False
-    assert item.formatted_duration() == "4.2 с"
+    assert item.formatted_duration() == "4.2 s"
 
     scene.reset_statuses()
     assert item.formatted_duration() == "—"
@@ -1776,12 +1782,12 @@ def test_active_node_shows_reasoning_stage_and_separate_times() -> None:
     item = scene.node_items[node.id]
 
     scene.set_node_status(node.id, "running")
-    scene.set_node_stage(node.id, 3, 6, "Підключення до моделі")
+    scene.set_node_stage(node.id, 3, 6, "Connecting to the model")
     scene.set_node_runtime(node.id, 0.0, time.monotonic(), [2.5])
 
-    assert "Міркування: high" in item._subtitle()
+    assert "Reasoning: high" in item._subtitle()
     assert (item.stage_current, item.stage_total) == (3, 6)
-    assert item.stage_name == "Підключення до моделі"
+    assert item.stage_name == "Connecting to the model"
     assert item.duration_history == [2.5]
     assert len(item._time_lines()) == 2
 
@@ -1827,7 +1833,7 @@ def test_main_window_tracks_each_node_runtime_separately() -> None:
     assert session.node_durations[node.id] == 1.25
     assert session.node_duration_history[node.id] == [2.25, 1.25]
     assert node.id not in session.node_started_at
-    assert window.scene.node_items[node.id].formatted_duration() == "1.2 с"
+    assert window.scene.node_items[node.id].formatted_duration() == "1.2 s"
 
     session.dirty = False
     window.dirty = False
@@ -1849,7 +1855,7 @@ def test_attention_event_automatically_sets_the_flow_to_paused() -> None:
             "type": "intervention_required",
             "node_id": result.id,
             "node_title": result.title,
-            "message": "Потрібне підтвердження",
+            "message": "Confirmation required",
             "request": {
                 "type": "result_confirmation",
                 "node_id": result.id,
@@ -1896,7 +1902,7 @@ def test_node_console_messages_use_node_color_and_underline_files(
 
     window.log_panel.flush_log()
     plain = window.log_panel.view.toPlainText()
-    assert f"{node.short_id}: готово" in plain
+    assert f"{node.short_id}: completed" in plain
     assert "flowai-file:" in window.log_panel.view.toHtml()
 
     id_offset = plain.index(node.short_id)
@@ -1991,18 +1997,18 @@ def test_files_dialog_groups_node_files_in_generation_order(tmp_path: Path) -> N
     assert heading is not None
     assert node.title in heading.text(0)
     assert node.id in heading.text(0)
-    assert "прохід 2" in heading.text(0)
-    assert heading.child(0).text(0) == "Проміжні файли"
+    assert "pass 2" in heading.text(0)
+    assert heading.child(0).text(0) == "Intermediate files"
     assert heading.child(0).child(0).text(1) == str(intermediate.resolve())
-    assert heading.child(1).text(0) == "Результат"
+    assert heading.child(1).text(0) == "Result"
     assert heading.child(1).child(0).text(1) == str(result.resolve())
     assert heading.child(1).child(0).foreground(0).color().name() == "#e5e7eb"
     second_heading = dialog.tree.topLevelItem(1)
     assert second_heading is not None
     assert reviewer.title in second_heading.text(0)
-    assert second_heading.child(0).text(0) == "Проміжні файли"
-    assert second_heading.child(1).text(0) == "Результат"
-    assert second_heading.child(1).child(0).text(0) == "Фінальний файл не вказано"
+    assert second_heading.child(0).text(0) == "Intermediate files"
+    assert second_heading.child(1).text(0) == "Result"
+    assert second_heading.child(1).child(0).text(0) == "No final file specified"
     assert (
         second_heading.foreground(0).color().name().upper()
         == NODE_COLORS[reviewer.kind]
@@ -2043,17 +2049,17 @@ def test_result_limit_dialog_builds_an_add_attempts_response() -> None:
             "port": "false",
             "used": 3,
             "limit": 3,
-            "reason": "Немає тестів",
+            "reason": "Tests missing",
         }
     )
     dialog.attempts.setValue(4)
-    dialog.note.setPlainText("Спершу напиши тести")
+    dialog.note.setPlainText("Write tests first")
     dialog._accept()
 
     assert dialog.response == {
         "action": "add_attempts",
         "count": 4,
-        "note": "Спершу напиши тести",
+        "note": "Write tests first",
     }
     dialog.close()
 
@@ -2093,7 +2099,7 @@ def test_result_confirmation_dialog_close_dismisses_without_stopping(
     assert pixmap.save(str(image_path))
     dialog = ResultConfirmationDialog(
         {
-            "node_title": "Показати результат True/False",
+            "node_title": "Show True/False result",
             "type": "result_confirmation",
             "files": [str(image_path)],
         }
@@ -2101,12 +2107,12 @@ def test_result_confirmation_dialog_close_dismisses_without_stopping(
 
     assert dialog.gallery.paths == [str(image_path)]
     assert len(dialog.gallery.previews) == 1
-    dialog.feedback.setPlainText("Не змінюй дах")
+    dialog.feedback.setPlainText("Do not change the roof")
     dialog.show()
     dialog.close()
     QApplication.processEvents()
 
-    assert dialog.response == {"action": "dismiss", "note": "Не змінюй дах"}
+    assert dialog.response == {"action": "dismiss", "note": "Do not change the roof"}
     assert dialog.result() == QDialog.DialogCode.Rejected
 
 
@@ -2126,38 +2132,38 @@ def test_result_confirmation_shows_qa_and_can_send_user_feedback() -> None:
     application()
     dialog = ResultConfirmationDialog(
         {
-            "node_title": "Показати результат",
+            "node_title": "Show the result",
             "type": "result_confirmation",
             "verdict": False,
             "score": 72,
-            "reason": "Контур проходить через дерево",
-            "must_fix": ["Перемалювати E02", "Не зачіпати дах"],
+            "reason": "The outline crosses a tree",
+            "must_fix": ["Redraw E02", "Preserve the roof"],
             "user_requirements": [
-                "Теплиця разом із рослинами є однією групою"
+                "Keep the greenhouse and the plants in a single group"
             ],
-            "feedback_target_title": "Виправити зображення",
+            "feedback_target_title": "Fix the image",
             "files": [],
         }
     )
 
     assert "FALSE" in dialog.verdict_badge.text()
     assert "72" in dialog.score_label.text()
-    assert "Контур проходить через дерево" in dialog.qa_details.toPlainText()
-    assert "Перемалювати E02" in dialog.qa_details.toPlainText()
-    assert "мають пріоритет над QA" in dialog.user_requirements_label.text()
+    assert "The outline crosses a tree" in dialog.qa_details.toPlainText()
+    assert "Redraw E02" in dialog.qa_details.toPlainText()
+    assert "take priority over QA" in dialog.user_requirements_label.text()
     assert (
-        "Теплиця разом із рослинами є однією групою"
+        "Keep the greenhouse and the plants in a single group"
         in dialog.user_requirements.toPlainText()
     )
     assert dialog.send_feedback_button.isEnabled() is False
 
-    dialog.feedback.setPlainText("Збережи дах і виправ лише E02")
+    dialog.feedback.setPlainText("Keep the roof and fix only E02")
     assert dialog.send_feedback_button.isEnabled() is True
     dialog._send_feedback()
 
     assert dialog.response == {
         "action": "continue_with_feedback",
-        "note": "Збережи дах і виправ лише E02",
+        "note": "Keep the roof and fix only E02",
     }
 
 
@@ -2171,13 +2177,13 @@ def test_result_confirmation_can_open_grill_with_draft_feedback() -> None:
             "files": [],
         }
     )
-    dialog.feedback.setPlainText("Не впевнений щодо даху")
+    dialog.feedback.setPlainText("Unsure about the roof")
 
     dialog._grill()
 
     assert dialog.response == {
         "action": "grill",
-        "note": "Не впевнений щодо даху",
+        "note": "Unsure about the roof",
     }
 
 
@@ -2187,12 +2193,12 @@ def test_result_confirmation_restores_saved_feedback_draft() -> None:
         {
             "node_title": "Result",
             "type": "result_confirmation",
-            "feedback_draft": "Чернетка, яку не можна втратити",
+            "feedback_draft": "A draft that must be preserved",
             "files": [],
         }
     )
 
-    assert dialog.feedback.toPlainText() == "Чернетка, яку не можна втратити"
+    assert dialog.feedback.toPlainText() == "A draft that must be preserved"
     assert dialog.send_feedback_button.isEnabled() is True
     dialog.close()
 
@@ -2211,8 +2217,8 @@ def test_grilled_result_feedback_is_sent_and_resumes_flow(
         "node_id": result_node.id,
         "node_title": result_node.title,
         "verdict": False,
-        "reason": "Контур неточний",
-        "must_fix": ["Перемалювати контур"],
+        "reason": "The outline is inaccurate",
+        "must_fix": ["Redraw the outline"],
         "files": [],
     }
     session.run_state = "needs_attention"
@@ -2223,10 +2229,10 @@ def test_grilled_result_feedback_is_sent_and_resumes_flow(
 
     class GrillDialogStub:
         def __init__(self, *args: object, **kwargs: object) -> None:
-            assert kwargs["review_feedback"]["user_note"] == "Не змінювати дах"
+            assert kwargs["review_feedback"]["user_note"] == "Keep the roof unchanged"
             self.outcome = GrillOutcome(
-                summary="Контур виправляємо, дах зберігаємо",
-                feedback="Перемалюй контур; дах не змінюй",
+                summary="Fix the outline and preserve the roof",
+                feedback="Redraw the outline and keep the roof unchanged",
             )
 
         def exec(self) -> QDialog.DialogCode:
@@ -2238,25 +2244,25 @@ def test_grilled_result_feedback_is_sent_and_resumes_flow(
     )
 
     window._discuss_result_feedback(
-        session, request, result_node.id, "Не змінювати дах"
+        session, request, result_node.id, "Keep the roof unchanged"
     )
 
     assert session.intervention_responses[result_node.id] == {
         "action": "continue_with_feedback",
-        "note": "Перемалюй контур; дах не змінюй",
+        "note": "Redraw the outline and keep the roof unchanged",
     }
     assert session.pending_intervention is None
     assert resumed == [True]
     record = Path(str(request["grill_record_path"]))
     assert record.is_file()
     record_text = record.read_text(encoding="utf-8")
-    assert "Стан: completed" in record_text
-    assert "Не змінювати дах" in record_text
-    assert "Перемалюй контур; дах не змінюй" in record_text
+    assert "State: completed" in record_text
+    assert "Keep the roof unchanged" in record_text
+    assert "Redraw the outline and keep the roof unchanged" in record_text
     saved = json.loads(
         (session.run_directory / "flowai-checkpoint.json").read_text(encoding="utf-8")
     )
-    assert saved["request"]["grill_feedback"] == ("Перемалюй контур; дах не змінюй")
+    assert saved["request"]["grill_feedback"] == ("Redraw the outline and keep the roof unchanged")
     session.run_state = "idle"
     session.dirty = False
     window.dirty = False
@@ -2296,18 +2302,18 @@ def test_cancelled_grill_preserves_draft_and_checkpoint(
     monkeypatch.setattr(main_window_module, "GrillDialog", GrillDialogStub)
 
     window._discuss_result_feedback(
-        session, request, result_node.id, "Збережи мою чернетку"
+        session, request, result_node.id, "Keep my draft"
     )
 
     assert session.pending_intervention is request
-    assert request["feedback_draft"] == "Збережи мою чернетку"
+    assert request["feedback_draft"] == "Keep my draft"
     restored = ResultConfirmationDialog(request)
-    assert restored.feedback.toPlainText() == "Збережи мою чернетку"
+    assert restored.feedback.toPlainText() == "Keep my draft"
     restored.close()
     saved = json.loads(
         (session.run_directory / "flowai-checkpoint.json").read_text(encoding="utf-8")
     )
-    assert saved["request"]["feedback_draft"] == "Збережи мою чернетку"
+    assert saved["request"]["feedback_draft"] == "Keep my draft"
     assert saved["request"]["grill_state"] == "cancelled"
     session.run_state = "idle"
     session.pending_intervention = None
@@ -2338,7 +2344,7 @@ def test_result_grill_is_deferred_until_result_dialog_unwinds(monkeypatch) -> No
 
     class ResultDialogStub:
         def __init__(self, request: dict, parent: object) -> None:
-            self.response = {"action": "grill", "note": "Моя правка"}
+            self.response = {"action": "grill", "note": "My revision"}
 
         def exec(self) -> QDialog.DialogCode:
             return QDialog.DialogCode.Accepted
@@ -2364,7 +2370,7 @@ def test_result_grill_is_deferred_until_result_dialog_unwinds(monkeypatch) -> No
     assert discussed == []
     assert len(scheduled) == 1
     scheduled[0]()
-    assert discussed == ["Моя правка"]
+    assert discussed == ["My revision"]
     session.run_state = "idle"
     session.pending_intervention = None
     session.dirty = False
@@ -2426,7 +2432,7 @@ def test_reference_cache_attention_opens_the_retry_dialog(monkeypatch) -> None:
         "type": "reference_analysis_attention",
         "node_id": node.id,
         "node_title": node.title,
-        "reason": "Набір UI-референсів змінився",
+        "reason": "The set of UI references changed",
         "files": [],
     }
     opened: list[str] = []
@@ -2475,7 +2481,7 @@ def test_inspector_shows_only_the_fields_of_the_selected_kind() -> None:
 
     inspector.set_object(reviewer)
     assert inspector.node_rows["criteria_node"][1].isVisibleTo(inspector.node_page)
-    # Випадайка еталона містить усі інші блоки плюс «Авто».
+    # The criteria dropdown includes every other node plus “Auto”.
     assert inspector.criteria_combo.count() == 3
     inspector.close()
 
@@ -2485,21 +2491,21 @@ def test_tasks_manager_parameters_add_edit_files_and_remove(tmp_path: Path) -> N
     attachment = tmp_path / "brief.md"
     attachment.write_text("brief", encoding="utf-8")
     node = FlowNode.create("tasks_manager")
-    node.config["tasks"][0]["prompt"] = "Перше завдання"
+    node.config["tasks"][0]["prompt"] = "First task"
     inspector = Inspector()
     inspector.set_workflow(Workflow(nodes=[node]))
     inspector.set_object(node)
 
     assert inspector.node_rows["tasks"][1].isVisibleTo(inspector.node_page)
     assert len(inspector.tasks_editor.sections) == 1
-    assert inspector.tasks_editor.sections[0].heading.text().endswith("Перше завдання")
+    assert inspector.tasks_editor.sections[0].heading.text().endswith("First task")
 
     inspector.tasks_editor.add_button.click()
     assert len(node.config["tasks"]) == 2
     second = inspector.tasks_editor.sections[1]
-    second.prompt.setPlainText("Друге завдання")
+    second.prompt.setPlainText("Second task")
     second.attachments.add_paths([str(attachment)])
-    assert node.config["tasks"][1]["prompt"] == "Друге завдання"
+    assert node.config["tasks"][1]["prompt"] == "Second task"
     assert node.config["tasks"][1]["attachments"] == [str(attachment)]
 
     second.remove_button.click()
@@ -2513,9 +2519,9 @@ def test_tasks_manager_canvas_has_next_done_ports_and_task_states() -> None:
     application()
     manager = FlowNode.create("tasks_manager")
     manager.config["tasks"] = [
-        {"id": "one", "prompt": "Перше", "attachments": []},
-        {"id": "two", "prompt": "Друге", "attachments": []},
-        {"id": "three", "prompt": "Третє", "attachments": []},
+        {"id": "one", "prompt": "First", "attachments": []},
+        {"id": "two", "prompt": "Second", "attachments": []},
+        {"id": "three", "prompt": "Third", "attachments": []},
     ]
     result = FlowNode.create("result")
     back = FlowEdge.create(result.id, manager.id, "true")
@@ -2534,9 +2540,9 @@ def test_tasks_manager_canvas_has_next_done_ports_and_task_states() -> None:
     scene.set_task_states(
         manager.id,
         [
-            {"id": "one", "title": "Перше", "status": "completed"},
-            {"id": "two", "title": "Друге", "status": "running"},
-            {"id": "three", "title": "Третє", "status": "pending"},
+            {"id": "one", "title": "First", "status": "completed"},
+            {"id": "two", "title": "Second", "status": "running"},
+            {"id": "three", "title": "Third", "status": "pending"},
         ],
     )
     assert item.has_active_task() is True
@@ -2645,7 +2651,7 @@ def test_parameters_lock_during_run_but_result_controls_remain_live() -> None:
 def test_canvas_uses_high_fps_only_while_running() -> None:
     application()
     scene = FlowScene()
-    workflow = Workflow(name="Тест")
+    workflow = Workflow(name="Test")
     node = FlowNode.create("executor")
     workflow.nodes = [node]
     scene.set_workflow(workflow)
@@ -2660,7 +2666,7 @@ def test_canvas_uses_high_fps_only_while_running() -> None:
 def test_active_edge_animates_dashes() -> None:
     application()
     scene = FlowScene()
-    workflow = Workflow(name="Тест")
+    workflow = Workflow(name="Test")
     first = FlowNode.create("executor")
     second = FlowNode.create("task_reviewer")
     edge = FlowEdge.create(first.id, second.id)
@@ -2675,11 +2681,11 @@ def test_active_edge_animates_dashes() -> None:
 
 
 def loop_workflow() -> tuple[Workflow, dict[str, FlowNode], dict[str, FlowEdge]]:
-    """tasks_manager → executor → result, з поверненнями по true і false."""
+    """tasks_manager → executor → result, with both true and false back edges."""
     manager = FlowNode.create("tasks_manager")
     executor = FlowNode.create("executor")
     verdict = FlowNode.create("result")
-    workflow = Workflow(name="Цикл")
+    workflow = Workflow(name="Loop")
     workflow.nodes = [manager, executor, verdict]
     edges = {
         "next": FlowEdge.create(manager.id, executor.id, "next"),
@@ -2744,7 +2750,7 @@ def test_the_lit_edge_follows_the_port_that_actually_fired() -> None:
     window._handle_run_event(session.id, started_event(nodes["manager"]))
     assert active_edge_id(window) == edges["true"].id
 
-    # Після true керування йде через tasks_manager, а не назад по false.
+    # After true, control goes through tasks_manager rather than the false edge.
     window._handle_run_event(session.id, finished_event(nodes["manager"], "next"))
     window._handle_run_event(session.id, started_event(nodes["executor"]))
     assert active_edge_id(window) == edges["next"].id
@@ -2771,10 +2777,10 @@ def test_task_list_survives_leaving_and_returning_to_a_workspace() -> None:
             "type": "tasks_progress",
             "node_id": manager.id,
             "node_title": manager.title,
-            "message": "Активовано: Друге",
+            "message": "Activated: Second",
             "task_states": [
-                {"id": "t1", "title": "Перше", "status": "completed", "seconds": 3.0},
-                {"id": "t2", "title": "Друге", "status": "running", "seconds": 1.0},
+                {"id": "t1", "title": "First", "status": "completed", "seconds": 3.0},
+                {"id": "t2", "title": "Second", "status": "running", "seconds": 1.0},
             ],
             "completed_count": 1,
             "task_count": 2,
@@ -2803,12 +2809,12 @@ def test_a_restored_run_shows_finished_and_active_tasks(tmp_path: Path) -> None:
     application()
     manager = FlowNode.create("tasks_manager")
     manager.config["tasks"] = [
-        {"id": "t1", "prompt": "Перше завдання"},
-        {"id": "t2", "prompt": "Друге завдання"},
-        {"id": "t3", "prompt": "Третє завдання"},
+        {"id": "t1", "prompt": "First task"},
+        {"id": "t2", "prompt": "Second task"},
+        {"id": "t3", "prompt": "Third task"},
     ]
     executor = FlowNode.create("executor")
-    workflow = Workflow(name="Відновлення")
+    workflow = Workflow(name="Recovery")
     workflow.nodes = [manager, executor]
     workflow.edges = [FlowEdge.create(manager.id, executor.id, "next")]
     project = save_workflow(workflow, tmp_path / "flow.flowai.json")
@@ -2836,7 +2842,7 @@ def test_a_restored_run_shows_finished_and_active_tasks(tmp_path: Path) -> None:
     )
 
     window = MainWindow(check_account_on_start=False, restore_workspaces=False)
-    session = WorkspaceSession(display_name="Відновлення", project_path=project)
+    session = WorkspaceSession(display_name="Recovery", project_path=project)
     window.workspace_sessions.append(session)
     assert window._load_workspace_session(session) is True
     window.select_workspace(session.id)
@@ -2852,8 +2858,8 @@ def test_a_restored_run_shows_finished_and_active_tasks(tmp_path: Path) -> None:
     assert session.node_statuses.get(manager.id) == "success"
     assert session.port_counts.get(f"{manager.id}:next") == 1
 
-    # select_workspace ставить у чергу модальний діалог втручання; знімаємо
-    # його, інакше він відкриється у наступному тесті й заблокує процес.
+    # select_workspace queues a modal intervention dialog. Clear it
+    # so it cannot open in the next test and block the process.
     session.pending_intervention = None
     session.run_state = "idle"
     for candidate in window.workspace_sessions:
@@ -2868,8 +2874,8 @@ def test_recover_progress_action_builds_checkpoint_without_starting(
     application()
     manager = FlowNode.create("tasks_manager")
     manager.config["tasks"] = [
-        {"id": "t1", "prompt": "Перше"},
-        {"id": "t2", "prompt": "Друге"},
+        {"id": "t1", "prompt": "First"},
+        {"id": "t2", "prompt": "Second"},
     ]
     executor = FlowNode.create("executor")
     workflow = Workflow(
@@ -2978,14 +2984,14 @@ def test_large_parameter_fields_have_top_right_expand_button() -> None:
 
     editors = inspector.findChildren(ExpandablePlainTextEdit)
     assert {editor.accessibleName() for editor in editors} == {
-        "Вхідний промпт",
-        "Початковий JSON",
-        "Постійні інструкції",
-        "Промпт",
-        "Схема JSON",
-        "Шаблон результату",
-        "Перетворення",
-        "Промпт завдання 1",
+        "Input prompt",
+        "Initial JSON",
+        "Persistent instructions",
+        "Prompt",
+        "JSON schema",
+        "Result template",
+        "Transform",
+        "Task 1 prompt",
     }
     button = inspector.instructions_edit.expand_button
     assert button.objectName() == "expandTextButton"
@@ -2996,7 +3002,7 @@ def test_large_parameter_fields_have_top_right_expand_button() -> None:
 
 def test_fullscreen_text_editor_is_maximized() -> None:
     application()
-    dialog = FullScreenTextEditorDialog("Постійні інструкції", "Початковий текст")
+    dialog = FullScreenTextEditorDialog("Persistent instructions", "Initial text")
     maximized: list[bool] = []
 
     def inspect_and_close() -> None:
@@ -3014,27 +3020,27 @@ def test_fullscreen_editor_applies_text_to_node_and_cancel_keeps_it(
     application()
     inspector = Inspector()
     node = FlowNode.create("executor")
-    node.config["instructions"] = "Старі інструкції"
+    node.config["instructions"] = "Old instructions"
     inspector.set_workflow(Workflow(nodes=[node]))
     inspector.set_object(node)
 
     def accept_with_new_text(dialog: FullScreenTextEditorDialog) -> int:
-        dialog.editor.setPlainText("Нові постійні інструкції")
+        dialog.editor.setPlainText("New persistent instructions")
         return QDialog.DialogCode.Accepted
 
     monkeypatch.setattr(FullScreenTextEditorDialog, "exec", accept_with_new_text)
     inspector.instructions_edit.open_fullscreen_editor()
-    assert inspector.instructions_edit.toPlainText() == "Нові постійні інструкції"
-    assert node.config["instructions"] == "Нові постійні інструкції"
+    assert inspector.instructions_edit.toPlainText() == "New persistent instructions"
+    assert node.config["instructions"] == "New persistent instructions"
 
     def cancel_with_unsaved_text(dialog: FullScreenTextEditorDialog) -> int:
-        dialog.editor.setPlainText("Не зберігати")
+        dialog.editor.setPlainText("Do not save")
         return QDialog.DialogCode.Rejected
 
     monkeypatch.setattr(FullScreenTextEditorDialog, "exec", cancel_with_unsaved_text)
     inspector.instructions_edit.open_fullscreen_editor()
-    assert inspector.instructions_edit.toPlainText() == "Нові постійні інструкції"
-    assert node.config["instructions"] == "Нові постійні інструкції"
+    assert inspector.instructions_edit.toPlainText() == "New persistent instructions"
+    assert node.config["instructions"] == "New persistent instructions"
     inspector.close()
 
 

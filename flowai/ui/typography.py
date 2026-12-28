@@ -19,14 +19,14 @@ def _load_family(file_names: list[str]) -> str:
             continue
         font_id = QFontDatabase.addApplicationFont(str(path))
         if font_id < 0:
-            LOGGER.warning("Не вдалося завантажити шрифт %s", path)
+            LOGGER.warning("Could not load font %s", path)
             continue
         families.extend(QFontDatabase.applicationFontFamilies(font_id))
     return families[0] if families else ""
 
 
 def load_fonts() -> tuple[str, str]:
-    """Завантажити вбудовані шрифти; повернути родини UI й коду."""
+    """Load bundled fonts and return the UI and code font families."""
     ui_family = _load_family(
         [
             "Inter-Regular.ttf",

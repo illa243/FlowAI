@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from functools import lru_cache
+
 from PySide6.QtCore import (
     Property,
     QEasingCurve,
@@ -16,15 +18,16 @@ from PySide6.QtGui import (
     QEnterEvent,
     QFont,
     QFontMetrics,
-    QMouseEvent,
+    QHideEvent,
     QPainter,
-    QPainterPath,
     QPaintEvent,
+    QPen,
 )
 from PySide6.QtWidgets import QSizePolicy, QToolButton, QWidget
 
 from .design import COLORS, CONTROL_HEIGHT, DURATION, RADII, SPACE
 from .icons import icon as load_icon
+from .motion import reduced_motion
 
 VARIANTS: dict[str, dict[str, str]] = {
     "primary": {"bg": COLORS["accent"], "hover": COLORS["accent_hover"], "text": COLORS["accent_text"], "border": COLORS["accent_hover"]},
@@ -36,10 +39,13 @@ VARIANTS: dict[str, dict[str, str]] = {
 
 
 def _blend(start: str | QColor, end: str | QColor, amount: float) -> QColor:
-    first, second = QColor(start), QColor(end)
-    if not first.isValid():
-        return second
-    ratio = max(0.0, min(1.0, amount))
+    first = QColor(start)
+    if amount >= 1 or not first.isValid():
+        return QColor(end)
+    if amount <= 0:
+        return first
+    second = QColor(end)
+    ratio = amount
     return QColor(
         round(first.red() + (second.red() - first.red()) * ratio),
         round(first.green() + (second.green() - first.green()) * ratio),
@@ -48,8 +54,18 @@ def _blend(start: str | QColor, end: str | QColor, amount: float) -> QColor:
     )
 
 
+@lru_cache(maxsize=64)
+def _custom_palette(color: str) -> dict[str, str]:
+    return {
+        "bg": color,
+        "hover": _blend(color, "#FFFFFF", 0.14).name(),
+        "text": "#FFFFFF",
+        "border": _blend(color, "#FFFFFF", 0.20).name(),
+    }
+
+
 class AnimatedButton(QToolButton):
-    """Кнопка з плавним hover/press, яких Qt Style Sheets не підтримують."""
+    """Button with smooth hover and press transitions beyond Qt style sheet support."""
 
     def __init__(
         self,
@@ -86,8 +102,18 @@ class AnimatedButton(QToolButton):
         self._press_animation = QPropertyAnimation(self, b"press_progress", self)
         self._press_animation.setDuration(DURATION["fast"])
         self._press_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.pressed.connect(self._press_started)
+        self.released.connect(self._press_ended)
+        self._press_animation.finished.connect(self._finish_click)
 
     def setDefaultAction(self, action: QAction) -> None:
+        # Qt recopies the icon and text on every ActionChanged.
+        # Keep the full menu caption and use a shorter toolbar label with an SVG.
+        if self._icon_name and not self.icon().isNull():
+            if action.icon().isNull():
+                action.setIconVisibleInMenu(False)
+            action.setIcon(self.icon())
+            action.setIconText(self._button_text)
         super().setDefaultAction(action)
         self.setText(self._button_text)
         self._apply_icon()
@@ -96,12 +122,7 @@ class AnimatedButton(QToolButton):
     def _button_palette(self) -> dict[str, str]:
         if not self.button_color:
             return VARIANTS[self.variant]
-        return {
-            "bg": self.button_color,
-            "hover": _blend(self.button_color, "#FFFFFF", 0.14).name(),
-            "text": "#FFFFFF",
-            "border": _blend(self.button_color, "#FFFFFF", 0.20).name(),
-        }
+        return _custom_palette(self.button_color)
 
     def _apply_icon(self) -> None:
         if self._icon_name:
@@ -133,6 +154,8 @@ class AnimatedButton(QToolButton):
         return self._hover
 
     def set_hover_progress(self, value: float) -> None:
+        if self._hover == value:
+            return
         self._hover = float(value)
         self.update()
 
@@ -142,16 +165,35 @@ class AnimatedButton(QToolButton):
         return self._press
 
     def set_press_progress(self, value: float) -> None:
+        if self._press == value:
+            return
         self._press = float(value)
         self.update()
 
     press_progress = Property(float, get_press_progress, set_press_progress)
 
     def _animate(self, animation: QPropertyAnimation, target: float) -> None:
+        if not self.isEnabled():
+            return
+        hover = animation is self._hover_animation
+        current = self._hover if hover else self._press
+        if (
+            animation.state() == animation.State.Running
+            and animation.endValue() == target
+        ):
+            return
         animation.stop()
-        animation.setStartValue(
-            self._hover if animation is self._hover_animation else self._press
-        )
+        if reduced_motion(self):
+            if hover:
+                self.set_hover_progress(target)
+            else:
+                self.set_press_progress(target)
+            return
+        if current == target:
+            return
+        span = DURATION["fast"] if hover or not target else 72
+        animation.setDuration(max(40, round(span * abs(target - current))))
+        animation.setStartValue(current)
         animation.setEndValue(target)
         animation.start()
 
@@ -163,42 +205,82 @@ class AnimatedButton(QToolButton):
         self._animate(self._hover_animation, 0.0)
         super().leaveEvent(event)
 
-    def mousePressEvent(self, event: QMouseEvent) -> None:
+    def _press_started(self) -> None:
         self._animate(self._press_animation, 1.0)
-        super().mousePressEvent(event)
 
-    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+    def _press_ended(self) -> None:
+        # Give feedback even for clicks that last less than one frame.
+        if (
+            self._press < 0.4
+            and self._press_animation.state() == QPropertyAnimation.State.Running
+        ):
+            return
         self._animate(self._press_animation, 0.0)
-        super().mouseReleaseEvent(event)
+
+    def _finish_click(self) -> None:
+        if self._press and not self.isDown():
+            self._animate(self._press_animation, 0.0)
+
+    def _reset_motion(self) -> None:
+        self._hover_animation.stop()
+        self._press_animation.stop()
+        self.set_hover_progress(0.0)
+        self.set_press_progress(0.0)
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        self._reset_motion()
+        super().hideEvent(event)
+
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.EnabledChange:
+            if not self.isEnabled():
+                self._reset_motion()
+            elif self.underMouse():
+                self._animate(self._hover_animation, 1.0)
 
     def paintEvent(self, event: QPaintEvent) -> None:
         palette = self._button_palette()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        path = QPainterPath()
-        path.addRoundedRect(rect, RADII["sm"], RADII["sm"])
 
         if self.isEnabled():
             background = _blend(palette["bg"], palette["hover"], self._hover)
-            background = _blend(background, COLORS["surface_sunken"], self._press * 0.35)
+            if self._press:
+                background = _blend(
+                    background, COLORS["surface_sunken"], self._press * 0.32
+                )
             text_color = QColor(palette["text"])
-            border_color = QColor(palette["border"])
+            border_color = _blend(
+                palette["border"], COLORS["focus"], self._hover * 0.42
+            )
         else:
             background = QColor(COLORS["surface"])
             text_color = QColor(COLORS["text_dim"])
             border_color = QColor(COLORS["border"])
 
-        painter.fillPath(path, background)
+        painter.setBrush(background)
         painter.setPen(border_color)
-        painter.drawPath(path)
+        painter.drawRoundedRect(rect, RADII["sm"], RADII["sm"])
+        if self.hasFocus() and self.window().testAttribute(
+            Qt.WidgetAttribute.WA_KeyboardFocusChange
+        ):
+            painter.setPen(QPen(QColor(COLORS["text"]), 1.5))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(rect.adjusted(2, 2, -2, -2), 6, 6)
+        if self._press:
+            painter.translate(0, self._press)
         content = self.rect().adjusted(SPACE["md"], 0, -SPACE["md"], 0)
         if not self.icon().isNull():
             size = self.iconSize()
             icon_rect = QRect(0, 0, size.width(), size.height())
             icon_rect.moveLeft(content.left())
             icon_rect.moveTop(content.center().y() - size.height() // 2)
-            self.icon().paint(painter, icon_rect)
+            icon = self.icon()
+            if self._icon_name and not self.isEnabled():
+                icon = load_icon(self._icon_name, COLORS["text_dim"])
+            icon.paint(painter, icon_rect)
             content.setLeft(icon_rect.right() + SPACE["sm"])
 
         if self.text():

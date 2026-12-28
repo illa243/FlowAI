@@ -44,8 +44,8 @@ def test_collect_stats_aggregates_attempts() -> None:
 
 
 def test_merge_stats_sums_runs() -> None:
-    first = collect_stats([_finished("n1", "Виконавець", 2.0, 100)], {})
-    second = collect_stats([_finished("n1", "Виконавець", 4.0, 100)], {})
+    first = collect_stats([_finished("n1", "Executor", 2.0, 100)], {})
+    second = collect_stats([_finished("n1", "Executor", 4.0, 100)], {})
     merged = merge_stats([first, second])
     node = merged.nodes[0]
     assert node.runs == 2

@@ -13,7 +13,7 @@ APP_ICON_PATH = Path(__file__).parent / "assets" / "icons" / "app.svg"
 
 
 def start_menu_shortcut() -> Path:
-    """Повернути шлях ярлика в Меню «Пуск», потрібного для тостів."""
+    """Return the Start menu shortcut path required for toast notifications."""
     programs = (
         Path.home()
         / "AppData"
@@ -56,14 +56,14 @@ def export_windows_icon(target: Path) -> Path:
     target.parent.mkdir(parents=True, exist_ok=True)
     image = application_icon().pixmap(QSize(256, 256)).toImage()
     if image.isNull() or not image.save(str(target), "ICO"):
-        raise RuntimeError(f"Не вдалося створити іконку FlowAI: {target}")
+        raise RuntimeError(f"Could not create the FlowAI icon: {target}")
     if owns_application:
         app.quit()
     return target
 
 
 def set_shortcut_app_id(shortcut: Path, app_id: str) -> bool:
-    """Прописати System.AppUserModel.ID у властивостях ярлика."""
+    """Set System.AppUserModel.ID in the shortcut properties."""
     if sys.platform != "win32":
         return False
     parent = str(shortcut.parent).replace("'", "''")

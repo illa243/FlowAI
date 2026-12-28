@@ -59,7 +59,7 @@ def _safe_int(value: Any) -> int:
 def collect_stats(
     events: list[dict[str, Any]], colors: dict[str, str] | None = None
 ) -> RunStats:
-    """Звести події одного запуску в статистику по блоках."""
+    """Summarize a single run's events by node."""
     palette = colors or {}
     bucket: dict[str, NodeStat] = {}
     tasks_total = 0.0
@@ -110,7 +110,7 @@ def collect_stats(
 
 
 def merge_stats(items: list[RunStats]) -> RunStats:
-    """Скласти кілька запусків в один звіт."""
+    """Combine several runs into one report."""
     bucket: dict[str, NodeStat] = {}
     for stats in items:
         for node in stats.nodes:

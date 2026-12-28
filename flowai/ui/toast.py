@@ -11,7 +11,7 @@ LOGGER = logging.getLogger(__name__)
 
 @dataclass(slots=True)
 class ToastAction:
-    """Кнопка тоста, id якої повертається при натисканні."""
+    """A toast button that returns its ID when clicked."""
 
     id: str
     label: str
@@ -20,7 +20,7 @@ class ToastAction:
 def build_toast_xml(
     title: str, body: str, actions: list[ToastAction], *, tag: str
 ) -> str:
-    """Скласти XML тоста з аргументами активації «tag|action»."""
+    """Build the toast XML with activation arguments “tag|action”."""
     buttons = "".join(
         "<action activationType='foreground' "
         f"content={quoteattr(action.label)} "
@@ -39,7 +39,7 @@ def build_toast_xml(
 
 
 class Toaster(QObject):
-    """Windows-тост, що повертає False, коли WinRT недоступний."""
+    """A Windows toast that returns False if WinRT is unavailable."""
 
     activated = Signal(str, str)
 
@@ -60,26 +60,26 @@ class Toaster(QObject):
                 ToastNotificationManager,
             )
         except (ImportError, OSError):
-            LOGGER.info("WinRT недоступний — залишаємось на трей-балоні")
+            LOGGER.info("WinRT unavailable. Using a tray notification.")
             return
         try:
             self._notifier = ToastNotificationManager.create_toast_notifier(
                 self.app_id
             )
         except TypeError:
-            # pywinrt 3.x відкриває лише overload без аргументів. Після
-            # configure_windows_app_id Windows бере AUMID поточного процесу.
+            # pywinrt 3.x exposes only the no-argument overload. After
+            # configure_windows_app_id, Windows uses the current process's AUMID.
             try:
                 self._notifier = (
                     ToastNotificationManager.create_toast_notifier()
                 )
             except OSError:
                 LOGGER.info(
-                    "Не вдалося створити ToastNotifier для %s", self.app_id
+                    "Could not create ToastNotifier for %s", self.app_id
                 )
                 return
         except OSError:
-            LOGGER.info("Не вдалося створити ToastNotifier для %s", self.app_id)
+            LOGGER.info("Could not create ToastNotifier for %s", self.app_id)
             return
         self._documents = XmlDocument
         self._toast_type = ToastNotification
@@ -96,7 +96,7 @@ class Toaster(QObject):
         tag: str,
         actions: list[ToastAction],
     ) -> bool:
-        """Показати тост; False означає відкат на трей-балон."""
+        """Show a toast. False requests a tray notification fallback."""
         if not self._available or self._notifier is None:
             return False
         xml = build_toast_xml(title, body, actions, tag=tag)
@@ -111,7 +111,7 @@ class Toaster(QObject):
             )
             self._notifier.show(toast)  # type: ignore[attr-defined]
         except OSError:
-            LOGGER.exception("Тост не показався")
+            LOGGER.exception("Could not display the toast")
             return False
         return True
 

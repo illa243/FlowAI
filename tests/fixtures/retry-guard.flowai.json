@@ -1,0 +1,117 @@
+{
+  "format_version": 2,
+  "name": "Retry guard compatibility",
+  "nodes": [
+    {
+      "id": "Input",
+      "kind": "entry",
+      "title": "Input",
+      "x": 0,
+      "y": 0,
+      "config": {
+        "text": "Review a sample cutout."
+      }
+    },
+    {
+      "id": "Executor",
+      "kind": "executor",
+      "title": "Executor",
+      "x": 320,
+      "y": 0,
+      "config": {
+        "memory": "task_thread",
+        "operation_intent_required": true,
+        "legacy_retry_upgrade_enabled": true,
+        "legacy_retry_protected_checks": [
+          "shadow"
+        ],
+        "legacy_retry_protected_files": [
+          "artifacts/e21_retry_accepted_cutout_ai_snapshot.png"
+        ]
+      }
+    },
+    {
+      "id": "Review",
+      "kind": "task_reviewer",
+      "title": "Review",
+      "x": 640,
+      "y": 0,
+      "config": {
+        "strict_review_contract": true,
+        "pass_threshold": 80,
+        "output_schema": {
+          "verdict": "boolean",
+          "score": "integer"
+        }
+      }
+    },
+    {
+      "id": "Outcome",
+      "kind": "result",
+      "title": "Outcome",
+      "x": 960,
+      "y": 0,
+      "config": {
+        "retry_guard_enabled": true,
+        "retry_guard_threshold": 2,
+        "transition_adapter": {
+          "type": "json_merge",
+          "path": "artifacts/progress.json"
+        }
+      }
+    },
+    {
+      "id": "Optimizer",
+      "kind": "calibrator",
+      "title": "Optimizer",
+      "x": 640,
+      "y": 280,
+      "config": {
+        "false_threshold": 2,
+        "reviewer_node": "Review"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "s1",
+      "source": "Input",
+      "target": "Executor",
+      "source_port": "out",
+      "source_path": "text",
+      "target_variable": "prompt"
+    },
+    {
+      "id": "s2",
+      "source": "Executor",
+      "target": "Review",
+      "source_port": "out",
+      "source_path": "data",
+      "target_variable": "work"
+    },
+    {
+      "id": "s3",
+      "source": "Review",
+      "target": "Outcome",
+      "source_port": "out",
+      "source_path": "data",
+      "target_variable": "review"
+    },
+    {
+      "id": "s4",
+      "source": "Outcome",
+      "target": "Optimizer",
+      "source_port": "false",
+      "source_path": "data.retry_context",
+      "target_variable": "input"
+    },
+    {
+      "id": "s5",
+      "source": "Optimizer",
+      "target": "Executor",
+      "source_port": "out",
+      "source_path": "data.retry_context",
+      "target_variable": "prompt"
+    }
+  ]
+}

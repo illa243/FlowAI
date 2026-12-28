@@ -15,7 +15,7 @@ def application() -> QApplication:
 
 
 def test_ignores_service_folders(tmp_path: Path) -> None:
-    assert is_interesting(tmp_path / "картинка.png") is True
+    assert is_interesting(tmp_path / "image-Ω.png") is True
     assert is_interesting(tmp_path / ".git" / "index") is False
     assert is_interesting(tmp_path / "__pycache__" / "a.pyc") is False
     assert is_interesting(tmp_path / "runs" / "flowai-run.json") is False
@@ -27,7 +27,7 @@ def test_watcher_reports_new_file(tmp_path: Path) -> None:
     seen: list[str] = []
     watcher.file_ready.connect(seen.append)
     watcher.start([tmp_path])
-    (tmp_path / "новий.png").write_bytes(b"x")
+    (tmp_path / "new-Ω.png").write_bytes(b"x")
     watcher.rescan()
-    assert any("новий.png" in item for item in seen)
+    assert any("new-Ω.png" in item for item in seen)
     watcher.stop()

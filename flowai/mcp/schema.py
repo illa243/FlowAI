@@ -5,48 +5,48 @@ from typing import Any
 from ..models import AGENT_KINDS, NODE_COLORS, NODE_LABELS, FlowNode, Workflow
 
 DESCRIPTIONS: dict[str, str] = {
-    "entry": "Вхідний промпт користувача та вкладення. Кореневий блок маршруту.",
+    "entry": "User input and attachments. This node starts the route.",
     "tasks_manager": (
-        "Черга послідовних завдань. Вихід NEXT віддає активне завдання, "
-        "вихід DONE спрацьовує, коли завдань не лишилось. Обов'язково потребує "
-        "повернення виходу TRUE блока Result назад у себе."
+        "Queue of sequential tasks. NEXT emits the active task. "
+        "DONE fires when no tasks remain. Connect the "
+        "TRUE output of Result back to this node."
     ),
-    "prompt_reviewer": "Агент, який уточнює промпт перед виконанням.",
-    "executor": "Агент, який виконує задачу і створює файли.",
+    "prompt_reviewer": "Agent that clarifies the prompt before execution.",
+    "executor": "Agent that completes the task and creates files.",
     "task_reviewer": (
-        "Агент-контролер. Повертає узгоджений JSON із verdict і score. "
-        "TRUE потребує оцінки не нижче pass_threshold, порожнього must_fix, "
-        "відсутності blocking issues і failed checks. Після невдалих виправлень "
-        "JSON Flow очікує рішення користувача з типом invalid_qa_contract."
+        "QA agent. Returns consistent JSON with verdict and score. "
+        "TRUE requires a score of at least pass_threshold, an empty must_fix, "
+        "no blocking issues and no failed checks. If JSON repairs fail, "
+        "the Flow waits for an invalid_qa_contract user decision."
     ),
     "result": (
-        "Розгалуження. TRUE — робота прийнята, FALSE — на переробку, "
-        "EXHAUSTED (жовтий) — активне завдання вичерпало власний ліміт спроб "
-        "і має бути позначене провальним."
+        "Branch on the review outcome. TRUE accepts the work. FALSE requests revision. "
+        "EXHAUSTED (yellow) indicates that the active task ran out of attempts "
+        "and must be marked as failed."
     ),
     "work_reviewer": (
-        "Аналітик протоколу роботи. Не має портів і не бере участі в маршруті."
+        "Analyzes the activity log. It has no ports and stays outside the route."
     ),
     "calibrator": (
-        "Аналізує невдалу спробу після K-го FALSE та пропонує правки "
-        "вибраних нод. Маршрут: Result.FALSE → Calibration Stop → Executor. "
-        "Вихід out передає retry_context; auto_skip пропускає аналіз."
+        "Analyzes an unsuccessful attempt after the Kth FALSE and suggests edits "
+        "for selected nodes. Route: Result.FALSE → Calibration Stop → Executor. "
+        "The out port forwards retry_context. auto_skip bypasses analysis."
     ),
 }
 
 CONFIG_HINTS: dict[str, dict[str, str]] = {
     "calibrator": {
         "false_threshold": (
-            "Після якого за рахунком FALSE зупинити Flow і показати "
-            "рекомендації. За замовчуванням 2."
+            "Number of FALSE results before pausing the Flow to show "
+            "recommendations. Defaults to 2."
         ),
         "skills": (
-            "Скіли, закріплені за нодою: список {name, path}. Codex "
-            "завантажує їх до першого кроку агента."
+            "Skills pinned to the node, listed as {name, path}. Codex "
+            "loads them before the agent's first step."
         ),
         "thread_source": (
-            "id ноди Task Reviewer, чий Codex-тред продовжує аналіз. "
-            "Рушій підставляє його сам."
+            "ID of the Task Reviewer node whose Codex thread the analysis resumes. "
+            "The engine fills this in automatically."
         ),
     }
 }
@@ -62,7 +62,7 @@ def _config_fields(kind: str) -> dict[str, Any]:
 
 def describe_kind(kind: str) -> dict[str, Any]:
     if kind not in NODE_LABELS:
-        raise ValueError(f"Невідомий тип ноди: {kind}")
+        raise ValueError(f"Unknown node type: {kind}")
     node = FlowNode.create(kind)
     workflow = Workflow(nodes=[node])
     return {

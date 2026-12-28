@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from PySide6.QtCore import QEvent, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..codex_auth import node_models
 from ..models import (
     NODE_LABELS,
     FlowEdge,
@@ -106,14 +107,14 @@ class NoWheelSpinBox(QSpinBox):
 
 
 class ExplicitVisibilityLabel(QLabel):
-    """Віддавати явний стан show/hide ще до показу батьківського вікна."""
+    """Report explicit show/hide state even before the parent window is shown."""
 
     def isVisible(self) -> bool:
         return not self.isHidden()
 
 
 class SkillPinWidget(QWidget):
-    """Скіли, які Codex завантажить для ноди до першого кроку."""
+    """Skills that Codex will load before the node's first step."""
 
     skills_changed = Signal()
 
@@ -127,8 +128,8 @@ class SkillPinWidget(QWidget):
         self.list.setMaximumHeight(96)
         layout.addWidget(self.list)
         buttons = QHBoxLayout()
-        add = QPushButton("Закріпити скіл")
-        remove = QPushButton("Прибрати")
+        add = QPushButton("Pin skill")
+        remove = QPushButton("Remove")
         add.clicked.connect(self._choose)
         remove.clicked.connect(self._remove)
         buttons.addWidget(add)
@@ -150,7 +151,7 @@ class SkillPinWidget(QWidget):
         return [dict(item) for item in self._values]
 
     def add_skill(self, name: str, path: str) -> None:
-        """Закріпити скіл один раз, ідентифікуючи його за іменем."""
+        """Pin a skill only once, using its name as the identifier."""
         if not name or any(item["name"] == name for item in self._values):
             return
         self._values.append({"name": name, "path": path})
@@ -169,15 +170,15 @@ class SkillPinWidget(QWidget):
         if not entries:
             QMessageBox.information(
                 self,
-                "Скілів не знайдено",
-                "У ~/.codex/skills немає жодного скіла.",
+                "No skills found",
+                "No skills were found in ~/.codex/skills.",
             )
             return
         names = [f"{entry.name} — {entry.description[:70]}" for entry in entries]
         choice, accepted = QInputDialog.getItem(
             self,
-            "Закріпити скіл",
-            "Який скіл має завантажити агент?",
+            "Pin skill",
+            "Which skill should the agent load??",
             names,
             0,
             False,
@@ -209,7 +210,7 @@ class FullScreenTextEditorDialog(AnimatedDialog):
     ) -> None:
         super().__init__(parent)
         self.setObjectName("fullScreenTextEditor")
-        self.setWindowTitle(f"Редактор — {title}")
+        self.setWindowTitle(f"Editor — {title}")
         self.setModal(True)
 
         self.editor = QPlainTextEdit(value)
@@ -221,9 +222,9 @@ class FullScreenTextEditorDialog(AnimatedDialog):
             | QDialogButtonBox.StandardButton.Cancel
         )
         save_button = self.buttons.button(QDialogButtonBox.StandardButton.Save)
-        save_button.setText("Застосувати")
+        save_button.setText("Apply")
         save_button.setObjectName("primaryButton")
-        self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Скасувати")
+        self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Cancel")
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         self.buttons.setVisible(not read_only)
@@ -253,7 +254,7 @@ class ExpandablePlainTextEdit(QPlainTextEdit):
 
         self.expand_button = QToolButton(self)
         self.expand_button.setObjectName("expandTextButton")
-        self.expand_button.setToolTip(f"Відкрити «{field_title}» на весь екран")
+        self.expand_button.setToolTip(f"Open “{field_title}” full screen")
         self.expand_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.expand_button.setAutoRaise(True)
         self.expand_button.setFixedSize(22, 22)
@@ -306,22 +307,22 @@ class ManagedTaskEditor(QFrame):
         self.remove_button = QToolButton()
         self.remove_button.setObjectName("removeManagedTaskButton")
         self.remove_button.setText("×")
-        self.remove_button.setToolTip("Видалити завдання")
+        self.remove_button.setToolTip("Delete task")
         self.remove_button.clicked.connect(lambda: self.remove_requested.emit(self))
         header = QHBoxLayout()
         header.addWidget(self.heading, 1)
         header.addWidget(self.remove_button)
 
-        self.prompt = ExpandablePlainTextEdit(f"Промпт завдання {index + 1}")
+        self.prompt = ExpandablePlainTextEdit(f"Task {index + 1} prompt")
         self.prompt.setMinimumHeight(105)
-        self.prompt.setPlaceholderText("Опишіть окреме завдання для AI-ланцюга")
+        self.prompt.setPlaceholderText("Describe one task for the agent chain")
         self.prompt.setPlainText(str(task.get("prompt", "")))
 
         self.attachments = AttachmentListWidget()
         self.attachments.setMaximumHeight(180)
-        add_files = QPushButton("Додати файли")
+        add_files = QPushButton("Add files")
         add_files.clicked.connect(self._add_files)
-        remove_files = QPushButton("Прибрати")
+        remove_files = QPushButton("Remove")
         remove_files.clicked.connect(self.attachments.remove_selected_paths)
         file_buttons = QHBoxLayout()
         file_buttons.addWidget(add_files)
@@ -350,12 +351,12 @@ class ManagedTaskEditor(QFrame):
         }
 
     def set_task(self, task: dict[str, Any]) -> None:
-        """Наповнити наявний редактор новим завданням.
+        """Populate an existing editor with a new task.
 
-        Створення редактора коштує дорого: у ноді з вісьмома завданнями
-        повна перебудова блокує UI-потік на десятки, а на холодному старті —
-        на сотні мілісекунд. Саме через це канвас підвисав одразу після
-        вибору Tasks Manager.
+        Creating editors is expensive. With eight tasks a full rebuild
+        can block the UI thread for tens of milliseconds or even
+        hundreds on a cold start. This used to freeze the canvas
+        when selecting Tasks Manager.
         """
         self._loading = True
         try:
@@ -371,10 +372,10 @@ class ManagedTaskEditor(QFrame):
 
     def refresh_heading(self, index: int) -> None:
         self.index = index
-        self.prompt.field_title = f"Промпт завдання {index + 1}"
+        self.prompt.field_title = f"Task {index + 1} prompt"
         self.prompt.setAccessibleName(self.prompt.field_title)
         self.prompt.expand_button.setToolTip(
-            f"Відкрити «{self.prompt.field_title}» на весь екран"
+            f"Open “{self.prompt.field_title}” full screen"
         )
         self.heading.setText(f"{index + 1}. {managed_task_title(self.value(), index)}")
 
@@ -387,9 +388,9 @@ class ManagedTaskEditor(QFrame):
     def _add_files(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(
             self,
-            "Файли для завдання",
+            "Task files",
             "",
-            "Усі файли (*);;Картинки (*.png *.jpg *.jpeg *.webp *.gif)",
+            "All files (*);;Images (*.png *.jpg *.jpeg *.webp *.gif)",
         )
         self.attachments.add_paths([str(Path(path).resolve()) for path in paths])
 
@@ -404,7 +405,7 @@ class ManagedTasksWidget(QWidget):
         self.sections_layout = QVBoxLayout()
         self.sections_layout.setContentsMargins(0, 0, 0, 0)
         self.sections_layout.setSpacing(8)
-        self.add_button = QPushButton("＋ Додати завдання")
+        self.add_button = QPushButton("＋ Add task")
         self.add_button.setObjectName("addManagedTaskButton")
         self.add_button.clicked.connect(self.add_task)
 
@@ -415,11 +416,11 @@ class ManagedTasksWidget(QWidget):
         self.set_tasks([])
 
     def set_tasks(self, tasks: Any) -> None:
-        """Показати завдання, перевикористовуючи вже створені редактори.
+        """Show tasks using the existing editors.
 
-        Раніше кожен виклик знищував і будував наново всі секції, тож вибір
-        ноди Tasks Manager підвішував інтерфейс. Тепер створюються лише ті
-        редактори, яких бракує, а зайві прибираються.
+        Rebuilding every section on each call used to freeze the UI
+        when selecting Tasks Manager. Create only the missing
+        editors and remove any surplus ones.
         """
         self.loading = True
         try:
@@ -478,13 +479,40 @@ class ManagedTasksWidget(QWidget):
 
 
 class PopupComboBox(NoWheelComboBox):
-    """Editable combo that also opens when its text area is clicked."""
+    """Choose a model from the Codex catalog or enter a custom ID."""
 
     def __init__(self) -> None:
         super().__init__()
         self.setEditable(True)
+        self.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.setMaxVisibleItems(14)
+        self.setAccessibleName("Codex model")
+        self.view().setStyleSheet("QListView::item { padding: 6px 8px; }")
+        self.addItems(node_models())
         if self.lineEdit() is not None:
             self.lineEdit().installEventFilter(self)
+
+    def set_model(self, name: str) -> None:
+        index = self.findText(name)
+        self.setCurrentIndex(index)
+        if self.currentText() != name:
+            self.setEditText(name)
+
+    def refresh_models(self) -> None:
+        names = node_models()
+        if names == [self.itemText(i) for i in range(self.count())]:
+            return
+        current = self.currentText()
+        # Otherwise clear/addItems would send temporary values to _save_node.
+        with QSignalBlocker(self):
+            self.clear()
+            self.addItems(names)
+            self.set_model(current)
+
+    def showPopup(self) -> None:
+        if self.isEnabled():
+            self.refresh_models()
+            super().showPopup()
 
     def eventFilter(self, watched: Any, event: Any) -> bool:
         if (
@@ -544,27 +572,32 @@ class Inspector(QWidget):
         )
 
         self.title_edit = QLineEdit()
-        self.node_form.addRow("Назва", self.title_edit)
+        self.node_form.addRow("Name", self.title_edit)
 
-        self.entry_text = self._plain(110, "Вхідний промпт")
-        self.node_form.addRow("Вхідний промпт", self.entry_text)
-        self.entry_json = self._plain(90, "Початковий JSON")
-        self.node_form.addRow("Початковий JSON", self.entry_json)
+        self.entry_text = self._plain(110, "Input prompt")
+        self.node_form.addRow("Input prompt", self.entry_text)
+        self.entry_json = self._plain(90, "Initial JSON")
+        self.node_form.addRow("Initial JSON", self.entry_json)
 
         self.tasks_editor = ManagedTasksWidget()
-        self.node_form.addRow("Завдання", self.tasks_editor)
+        self.node_form.addRow("Task", self.tasks_editor)
         self.task_source = NoWheelComboBox()
-        self.task_source.addItem("Статичний список", "static")
-        self.task_source.addItem("З входу один раз", "input_once")
-        self.node_form.addRow("Джерело Tasks", self.task_source)
+        self.task_source.addItem("Static list", "static")
+        self.task_source.addItem("Read input once", "input_once")
+        self.node_form.addRow("Task source", self.task_source)
         self.plan_save_path = QLineEdit()
         self.plan_save_path.setPlaceholderText("ui_project_spec.json")
-        self.node_form.addRow("Файл погодженого плану", self.plan_save_path)
+        self.node_form.addRow("Approved plan file", self.plan_save_path)
 
         self.model_combo = PopupComboBox()
-        self.model_combo.addItems(["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"])
-        self.model_label = PopupFieldLabel("Модель")
-        self.model_label.setToolTip("Натисніть, щоб відкрити список моделей")
+        self.model_label = PopupFieldLabel("Model")
+        self.model_label.setToolTip(
+            "The Codex model list refreshes when opened"
+        )
+        self.model_combo.setToolTip(
+            "Select a Codex model or enter its ID manually. "
+            "Availability depends on your account."
+        )
         self.model_label.clicked.connect(
             lambda: QTimer.singleShot(0, self.model_combo.showPopup)
         )
@@ -572,77 +605,77 @@ class Inspector(QWidget):
 
         self.reasoning_combo = NoWheelComboBox()
         self.reasoning_combo.addItems(["none", "low", "medium", "high", "xhigh", "max"])
-        self.node_form.addRow("Міркування", self.reasoning_combo)
+        self.node_form.addRow("Reasoning", self.reasoning_combo)
 
         self.sandbox_combo = NoWheelComboBox()
-        self.sandbox_combo.addItem("Лише читання", "read-only")
-        self.sandbox_combo.addItem("Запис у workspace", "workspace-write")
-        self.sandbox_combo.addItem("Повний доступ", "full-access")
-        self.node_form.addRow("Доступ", self.sandbox_combo)
+        self.sandbox_combo.addItem("Read only", "read-only")
+        self.sandbox_combo.addItem("Workspace write", "workspace-write")
+        self.sandbox_combo.addItem("Full access", "full-access")
+        self.node_form.addRow("Access", self.sandbox_combo)
 
         self.memory_combo = NoWheelComboBox()
-        self.memory_combo.addItem("Той самий тред", "thread")
-        self.memory_combo.addItem("Окремий тред для Task", "task_thread")
-        self.memory_combo.addItem("Новий тред щоразу", "fresh")
-        self.node_form.addRow("Пам'ять між спробами", self.memory_combo)
+        self.memory_combo.addItem("Reuse thread", "thread")
+        self.memory_combo.addItem("Thread per task", "task_thread")
+        self.memory_combo.addItem("New thread every time", "fresh")
+        self.node_form.addRow("Memory across retries", self.memory_combo)
 
         self.node_folders = QListWidget()
         self.node_folders.setMaximumHeight(90)
         self.node_folders.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
         node_folder_controls = self._list_with_buttons(
             self.node_folders,
-            ("Додати папку", self._add_node_folder),
-            ("Прибрати", self._remove_node_folders),
+            ("Add folder", self._add_node_folder),
+            ("Remove", self._remove_node_folders),
         )
-        self.node_form.addRow("Додаткові папки блоку", node_folder_controls)
+        self.node_form.addRow("Extra node folders", node_folder_controls)
 
-        self.instructions_edit = self._plain(120, "Постійні інструкції")
-        self.node_form.addRow("Постійні інструкції", self.instructions_edit)
+        self.instructions_edit = self._plain(120, "Persistent instructions")
+        self.node_form.addRow("Persistent instructions", self.instructions_edit)
 
         self.instruction_files = QListWidget()
         self.instruction_files.setMaximumHeight(90)
         instruction_file_controls = self._list_with_buttons(
             self.instruction_files,
-            ("Додати MD", self._add_instruction_files),
-            ("Прибрати", self._remove_instruction_file),
+            ("Add Markdown", self._add_instruction_files),
+            ("Remove", self._remove_instruction_file),
         )
-        self.node_form.addRow("MD-інструкції", instruction_file_controls)
+        self.node_form.addRow("Markdown instructions", instruction_file_controls)
 
         self.prompt_source = NoWheelComboBox()
-        self.prompt_source.addItem("Поле «Промпт»", "template")
-        self.prompt_source.addItem("Вхід «prompt» від попереднього блоку", "input")
-        self.node_form.addRow("Джерело промпту", self.prompt_source)
-        self.prompt_edit = self._plain(130, "Промпт")
-        self.node_form.addRow("Промпт", self.prompt_edit)
+        self.prompt_source.addItem("Prompt field", "template")
+        self.prompt_source.addItem("Use the previous node's “prompt” input", "input")
+        self.node_form.addRow("Prompt source", self.prompt_source)
+        self.prompt_edit = self._plain(130, "Prompt")
+        self.node_form.addRow("Prompt", self.prompt_edit)
 
         self.output_format = NoWheelComboBox()
-        self.output_format.addItem("Текст", "text")
+        self.output_format.addItem("Text", "text")
         self.output_format.addItem("JSON", "json")
-        self.node_form.addRow("Формат відповіді", self.output_format)
-        self.output_schema = self._plain(100, "Схема JSON")
-        self.node_form.addRow("Схема JSON", self.output_schema)
+        self.node_form.addRow("Response format", self.output_format)
+        self.output_schema = self._plain(100, "JSON schema")
+        self.node_form.addRow("JSON schema", self.output_schema)
 
         self.attachments = AttachmentListWidget()
         self.attachments.setMaximumHeight(260)
         attachment_controls = self._list_with_buttons(
             self.attachments,
-            ("Додати", self._add_attachments),
-            ("Прибрати", self._remove_attachment),
+            ("Add", self._add_attachments),
+            ("Remove", self._remove_attachment),
         )
-        self.node_form.addRow("Файли і картинки", attachment_controls)
+        self.node_form.addRow("Files and images", attachment_controls)
 
         self.skill_pins = SkillPinWidget()
-        self.node_form.addRow("Скіли", self.skill_pins)
+        self.node_form.addRow("Skills", self.skill_pins)
 
         self.retries_spin = NoWheelSpinBox()
         self.retries_spin.setRange(0, 5)
-        self.node_form.addRow("Повторні спроби", self.retries_spin)
+        self.node_form.addRow("Retries", self.retries_spin)
 
         self.criteria_combo = NoWheelComboBox()
-        self.node_form.addRow("Блок-еталон", self.criteria_combo)
+        self.node_form.addRow("Criteria node", self.criteria_combo)
 
-        self.template_edit = self._plain(110, "Шаблон результату")
-        self.node_form.addRow("Шаблон результату", self.template_edit)
+        self.template_edit = self._plain(110, "Result template")
+        self.node_form.addRow("Result template", self.template_edit)
 
         save_box = QWidget()
         save_layout = QHBoxLayout(save_box)
@@ -653,35 +686,35 @@ class Inspector(QWidget):
         choose_save.clicked.connect(self._choose_save_path)
         save_layout.addWidget(self.save_path)
         save_layout.addWidget(choose_save)
-        self.node_form.addRow("Зберегти у файл", save_box)
+        self.node_form.addRow("Save to file", save_box)
 
         self.true_limit = NoWheelSpinBox()
         self.true_limit.setRange(1, 99)
-        self.node_form.addRow("Ліміт проходів TRUE", self.true_limit)
+        self.node_form.addRow("TRUE pass limit", self.true_limit)
         self.false_limit = NoWheelSpinBox()
         self.false_limit.setRange(1, 99)
-        self.node_form.addRow("Ліміт проходів FALSE", self.false_limit)
+        self.node_form.addRow("FALSE pass limit", self.false_limit)
         self.task_attempt_limit = NoWheelSpinBox()
         self.task_attempt_limit.setRange(1, 99)
         self.task_attempt_limit.setToolTip(
-            "Скільки разів одне завдання Tasks Manager може піти на переробку, "
-            "перш ніж спрацює жовтий вихід EXHAUSTED"
+            "How many times a Tasks Manager task can be sent back for revision "
+            "before the yellow EXHAUSTED output fires"
         )
-        self.node_form.addRow("Ліміт спроб на завдання", self.task_attempt_limit)
+        self.node_form.addRow("Attempts per task", self.task_attempt_limit)
 
         self.false_threshold = NoWheelSpinBox()
         self.false_threshold.setRange(1, 20)
         self.false_threshold.setValue(2)
         self.false_threshold.setToolTip(
-            "Після якого за рахунком FALSE зупиняти Flow і показувати "
-            "рекомендації"
+            "The number of FALSE results that will pause the Flow and show "
+            "recommendations"
         )
-        self.node_form.addRow("Зупиняти після FALSE №", self.false_threshold)
+        self.node_form.addRow("Pause after FALSE №", self.false_threshold)
 
         self.auto_skip = QCheckBox("AutoSkip")
         self.auto_skip.setToolTip(
-            "Повністю пропустити аналіз Calibration Stop: без виклику моделі, "
-            "звіту та очікування підтвердження"
+            "Skip all Calibration Stop analysis, including the model call, "
+            "report and confirmation prompt"
         )
         self.node_form.addRow(self.auto_skip)
 
@@ -691,36 +724,36 @@ class Inspector(QWidget):
         self.node_form.addRow("", self.threshold_hint)
 
         self.wait_for_confirmation = QCheckBox(
-            "Очікувати підтвердження перед переходом"
+            "Wait for confirmation before proceeding"
         )
         self.node_form.addRow(self.wait_for_confirmation)
         self.confirmation_mode = NoWheelComboBox()
-        self.confirmation_mode.addItem("Стандартний", "standard")
-        self.confirmation_mode.addItem("Погодження UI-плану", "plan_approval")
-        self.confirmation_mode.addItem("Вибір PNG-варіантів", "variant_selection")
-        self.confirmation_mode.addItem("Погодження PSD", "asset_approval")
-        self.node_form.addRow("Режим підтвердження", self.confirmation_mode)
+        self.confirmation_mode.addItem("Standard", "standard")
+        self.confirmation_mode.addItem("UI plan approval", "plan_approval")
+        self.confirmation_mode.addItem("PNG selection", "variant_selection")
+        self.confirmation_mode.addItem("PSD approval", "asset_approval")
+        self.node_form.addRow("Confirmation mode", self.confirmation_mode)
         self.confirmation_ports = QLineEdit()
         self.confirmation_ports.setPlaceholderText("true,false")
-        self.node_form.addRow("Підтверджувати порти", self.confirmation_ports)
-        self.final_task_result = QCheckBox("Фінальний Result поточного task")
+        self.node_form.addRow("Ports to confirm", self.confirmation_ports)
+        self.final_task_result = QCheckBox("Final Result for current task")
         self.node_form.addRow(self.final_task_result)
-        self.retry_guard_enabled = QCheckBox("Pause при повторному QA-дефекті")
+        self.retry_guard_enabled = QCheckBox("Pause on repeated QA issues")
         self.node_form.addRow(self.retry_guard_enabled)
         self.retry_guard_threshold = NoWheelSpinBox()
         self.retry_guard_threshold.setRange(2, 10)
-        self.node_form.addRow("Поріг повторів дефекту", self.retry_guard_threshold)
-        self.learning_enabled = QCheckBox("Оновлювати локальне UI-навчання")
+        self.node_form.addRow("Repeat threshold", self.retry_guard_threshold)
+        self.learning_enabled = QCheckBox("Update local UI learning")
         self.node_form.addRow(self.learning_enabled)
 
-        self.monitor_all = QCheckBox("Спостерігати всі блоки Flow")
+        self.monitor_all = QCheckBox("Monitor all Flow nodes")
         self.node_form.addRow(self.monitor_all)
         self.monitored_nodes = QListWidget()
         self.monitored_nodes.setMaximumHeight(140)
-        self.node_form.addRow("Блоки під наглядом", self.monitored_nodes)
+        self.node_form.addRow("Monitored nodes", self.monitored_nodes)
         self.report_path = QLineEdit()
-        self.report_path.setPlaceholderText("runs/<запуск>/work-review-report.md")
-        self.node_form.addRow("Файл звіту", self.report_path)
+        self.report_path.setPlaceholderText("runs/<run>/work-review-report.md")
+        self.node_form.addRow("Report file", self.report_path)
 
         self.node_rows: dict[str, tuple[QWidget | None, QWidget]] = {}
         fields = {
@@ -823,24 +856,24 @@ class Inspector(QWidget):
         self.edge_port = QLabel()
         self.edge_port.setObjectName("mutedLabel")
         self.edge_label = QLineEdit()
-        form.addRow("Підпис", self.edge_label)
+        form.addRow("Label", self.edge_label)
         self.source_path = QLineEdit()
         self.source_path.setPlaceholderText("data.summary")
-        form.addRow("Що передати", self.source_path)
+        form.addRow("Data to send", self.source_path)
         self.target_variable = QLineEdit()
         self.target_variable.setPlaceholderText("work")
-        form.addRow("Вхідна змінна", self.target_variable)
+        form.addRow("Input variable", self.target_variable)
         self.edge_condition = QLineEdit()
         self.edge_condition.setPlaceholderText('source.status == "success"')
-        form.addRow("Умова переходу", self.edge_condition)
-        self.edge_transform = self._plain(100, "Перетворення")
-        self.edge_transform.setPlaceholderText("Необов'язковий шаблон: {{value}}")
-        form.addRow("Перетворення", self.edge_transform)
+        form.addRow("Transition condition", self.edge_condition)
+        self.edge_transform = self._plain(100, "Transform")
+        self.edge_transform.setPlaceholderText("Optional template: {{value}}")
+        form.addRow("Transform", self.edge_transform)
 
-        prompt_preset = QPushButton("Передати відповідь як промпт наступному блоку")
+        prompt_preset = QPushButton("Use response as next prompt")
         prompt_preset.clicked.connect(self._set_prompt_transfer)
         form.addRow(prompt_preset)
-        review_preset = QPushButton("Передати вердикт у Result")
+        review_preset = QPushButton("Send verdict to Result")
         review_preset.clicked.connect(self._set_review_transfer)
         form.addRow(review_preset)
 
@@ -947,7 +980,7 @@ class Inspector(QWidget):
         if self.workflow is None:
             return []
         return [
-            (f"{node.short_id} · {NODE_LABELS[node.kind]} «{node.title}»", node.id)
+            (f"{node.short_id} · {NODE_LABELS[node.kind]} “{node.title}”", node.id)
             for node in self.workflow.nodes
             if node.id != exclude
         ]
@@ -969,7 +1002,7 @@ class Inspector(QWidget):
         self.plan_save_path.setText(
             str(node.config.get("plan_save_path", "ui_project_spec.json"))
         )
-        self.model_combo.setCurrentText(str(node.config.get("model", "gpt-5.6-terra")))
+        self.model_combo.set_model(str(node.config.get("model", "gpt-5.6-terra")))
         self.reasoning_combo.setCurrentText(
             str(node.config.get("reasoning_effort", "medium"))
         )
@@ -1013,7 +1046,7 @@ class Inspector(QWidget):
         self.retries_spin.setValue(int(node.config.get("retries", 0)))
 
         self.criteria_combo.clear()
-        self.criteria_combo.addItem("Авто (найближчий блок вгору по графу)", "")
+        self.criteria_combo.addItem("Auto (nearest upstream node)", "")
         for label, node_id in self._node_choices(exclude=node.id):
             self.criteria_combo.addItem(label, node_id)
         self._set_combo_data(
@@ -1095,7 +1128,7 @@ class Inspector(QWidget):
             "next": "NEXT",
             "done": "DONE",
         }
-        self.edge_port.setText(names.get(edge.source_port, "звичайний вихід"))
+        self.edge_port.setText(names.get(edge.source_port, "standard output"))
         self.edge_label.setText(edge.label)
         self.source_path.setText(edge.source_path)
         self.target_variable.setText(edge.target_variable)
@@ -1188,7 +1221,7 @@ class Inspector(QWidget):
         self.changed.emit(node)
 
     def _update_threshold_hint(self, node: FlowNode) -> None:
-        """Попередити, що за цього порога EXHAUSTED не спрацює."""
+        """Warn when this threshold prevents EXHAUSTED from firing."""
         self.threshold_hint.clear()
         if (
             node.kind != "calibrator"
@@ -1206,9 +1239,9 @@ class Inspector(QWidget):
         ]
         if limits and threshold <= min(limits):
             self.threshold_hint.setText(
-                f"Поріг {threshold} спрацює раніше за ліміт спроб "
-                f"{min(limits)} — вихід EXHAUSTED і червоний хрестик "
-                "лишаться запобіжником і в цьому Flow не задіються."
+                f"Threshold {threshold} triggers before the attempt limit "
+                f"of {min(limits)}. The EXHAUSTED output and red cross will "
+                "remain inactive safeguards in this Flow."
             )
             self.threshold_hint.setVisible(True)
         else:
@@ -1285,7 +1318,7 @@ class Inspector(QWidget):
 
     def _add_node_folder(self) -> None:
         directory = QFileDialog.getExistingDirectory(
-            self, "Додаткова папка агента", self._folder_dialog_start()
+            self, "Additional agent folder", self._folder_dialog_start()
         )
         if not directory:
             return
@@ -1318,7 +1351,7 @@ class Inspector(QWidget):
     def _add_instruction_files(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(
             self,
-            "Додати постійні MD-інструкції",
+            "Add persistent Markdown instructions",
             self._folder_dialog_start(),
             "Markdown (*.md *.markdown)",
         )
@@ -1337,7 +1370,7 @@ class Inspector(QWidget):
 
     def _choose_save_path(self) -> None:
         path, _ = QFileDialog.getSaveFileName(
-            self, "Файл результату", self.save_path.text()
+            self, "Output file", self.save_path.text()
         )
         if path:
             self.save_path.setText(path)
@@ -1346,9 +1379,9 @@ class Inspector(QWidget):
     def _add_attachments(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(
             self,
-            "Прикріпити файли і картинки",
+            "Attach files and images",
             "",
-            "Усі файли (*);;Картинки (*.png *.jpg *.jpeg *.webp *.gif)",
+            "All files (*);;Images (*.png *.jpg *.jpeg *.webp *.gif)",
         )
         existing = set(self._list_values(self.attachments))
         self.attachments.add_paths([path for path in paths if path not in existing])

@@ -33,12 +33,12 @@ CONTEXT = {
     "node_id": "n1",
     "node_title": "Calibration Stop",
     "task_id": "t1",
-    "task_title": "Зробити карту",
-    "workflow_name": "Карти",
+    "task_title": "Create a map",
+    "workflow_name": "Maps",
     "attempt": 1,
     "threshold": 1,
-    "reason": "Пропорції поламані",
-    "must_fix": ["Вирівняти сітку"],
+    "reason": "Incorrect proportions",
+    "must_fix": ["Align the grid"],
     "skills_used": ["birds-map"],
 }
 
@@ -64,15 +64,15 @@ def test_schema_names_every_edit_target() -> None:
 
 def test_parse_report_reads_a_full_answer() -> None:
     payload = {
-        "summary": "Скіл не описує масштаб",
-        "root_cause": "У SKILL.md немає правила про сітку",
+        "summary": "The skill does not describe scale",
+        "root_cause": "SKILL.md has no grid rule",
         "skills_used": ["birds-map"],
         "skills_missing": ["image-cutout"],
         "points": [
             {
-                "title": "Сітка з'їхала",
-                "detail": "Об'єкти не в вузлах",
-                "images": [{"path": "C:/out/map.png", "note": "Ліва частина"}],
+                "title": "The grid shifted",
+                "detail": "Objects are off the grid points",
+                "images": [{"path": "C:/out/map.png", "note": "Left side"}],
             }
         ],
         "edits": [
@@ -80,18 +80,18 @@ def test_parse_report_reads_a_full_answer() -> None:
                 "target": "skill_file",
                 "path": "C:/skills/birds-map/SKILL.md",
                 "skill": "birds-map",
-                "label": "Додати правило сітки",
-                "rationale": "Інакше агент кладе об'єкти між вузлами",
-                "before": "## Композиція\nСтав об'єкти красиво.",
-                "after": "## Композиція\nСтав об'єкти рівно у вузли сітки.",
+                "label": "Add a grid rule",
+                "rationale": "Otherwise the agent places objects between grid points",
+                "before": "## Composition\nArrange the objects nicely.",
+                "after": "## Composition\nPlace objects exactly on grid points.",
             }
         ],
     }
     report = parse_report(payload, **CONTEXT)
-    assert report.summary == "Скіл не описує масштаб"
+    assert report.summary == "The skill does not describe scale"
     assert report.skills_missing == ["image-cutout"]
-    assert report.points[0].title == "Сітка з'їхала"
-    assert report.points[0].images[0].note == "Ліва частина"
+    assert report.points[0].title == "The grid shifted"
+    assert report.points[0].images[0].note == "Left side"
     assert report.points[0].user_note == ""
     assert report.edits[0].target == "skill_file"
     assert report.edits[0].accepted is True
@@ -105,17 +105,17 @@ def test_parse_report_reads_node_optimization_reviews() -> None:
                 "node_id": "exec-1",
                 "node_title": "Executor",
                 "score": 87,
-                "summary": "Зайве повторне читання.",
+                "summary": "Unnecessary reread.",
                 "findings": [
                     {
-                        "action": "Повторно прочитав великий файл",
+                        "action": "Read the same large file again",
                         "assessment": "suboptimal",
-                        "evidence": "Кроки 3 і 7 однакові",
-                        "better_alternative": "Зберегти перший результат",
-                        "expected_gain": "Мінус один довгий виклик",
+                        "evidence": "Steps 3 and 7 are identical",
+                        "better_alternative": "Save the initial result",
+                        "expected_gain": "One fewer long call",
                     }
                 ],
-                "recommendations": ["Кешувати результат читання"],
+                "recommendations": ["Cache the result of the read"],
             }
         ]
     }
@@ -124,7 +124,7 @@ def test_parse_report_reads_node_optimization_reviews() -> None:
     assert review.node_id == "exec-1"
     assert review.score == 87
     assert review.findings[0].assessment == "suboptimal"
-    assert review.findings[0].expected_gain == "Мінус один довгий виклик"
+    assert review.findings[0].expected_gain == "One fewer long call"
 
 
 def test_old_report_without_node_reviews_remains_compatible() -> None:
@@ -134,34 +134,34 @@ def test_old_report_without_node_reviews_remains_compatible() -> None:
             "task_id": "task-1",
             "attempt": 1,
             "threshold": 1,
-            "summary": "Старий формат",
+            "summary": "Legacy format",
         }
     )
-    assert report.summary == "Старий формат"
+    assert report.summary == "Legacy format"
     assert report.node_reviews == []
 
 
 def test_parse_report_falls_back_to_must_fix_when_points_are_missing() -> None:
-    report = parse_report({"summary": "Погано"}, **CONTEXT)
-    assert [point.title for point in report.points] == ["Вирівняти сітку"]
+    report = parse_report({"summary": "Bad"}, **CONTEXT)
+    assert [point.title for point in report.points] == ["Align the grid"]
     assert report.edits == []
 
 
 def test_parse_report_drops_edits_with_an_unknown_target() -> None:
     payload = {
         "edits": [
-            {"target": "scripts", "before": "a", "after": "b", "label": "ні"},
+            {"target": "scripts", "before": "a", "after": "b", "label": "no"},
             {
                 "target": "task_prompt",
                 "before": "a",
                 "after": "b",
-                "label": "так",
+                "label": "yes",
                 "task_id": "t1",
             },
         ]
     }
     report = parse_report(payload, **CONTEXT)
-    assert [edit.label for edit in report.edits] == ["так"]
+    assert [edit.label for edit in report.edits] == ["yes"]
 
 
 def test_parse_report_drops_edits_that_change_nothing() -> None:
@@ -169,9 +169,9 @@ def test_parse_report_drops_edits_that_change_nothing() -> None:
         "edits": [
             {
                 "target": "task_prompt",
-                "before": "однаково",
-                "after": "однаково",
-                "label": "порожня правка",
+                "before": "same",
+                "after": "same",
+                "label": "empty edit",
                 "task_id": "t1",
             }
         ]
@@ -180,22 +180,22 @@ def test_parse_report_drops_edits_that_change_nothing() -> None:
 
 
 def test_parse_report_survives_a_non_dict_answer() -> None:
-    report = parse_report("агент відповів текстом", **CONTEXT)
+    report = parse_report("the agent replied with plain text", **CONTEXT)
     assert report.analysis_error
-    assert [point.title for point in report.points] == ["Вирівняти сітку"]
+    assert [point.title for point in report.points] == ["Align the grid"]
 
 
 def test_report_round_trips_through_disk(tmp_path: Path) -> None:
     report = parse_report(
         {
-            "summary": "Стисло",
-            "points": [{"title": "Пункт", "detail": "Опис", "images": []}],
+            "summary": "Brief",
+            "points": [{"title": "Item", "detail": "Description", "images": []}],
             "node_reviews": [
                 {
                     "node_id": "exec-1",
                     "node_title": "Executor",
                     "score": 92,
-                    "summary": "Майже оптимально",
+                    "summary": "Almost optimal",
                     "findings": [],
                     "recommendations": [],
                 }
@@ -204,23 +204,23 @@ def test_report_round_trips_through_disk(tmp_path: Path) -> None:
                 {
                     "target": "node_instructions",
                     "node_id": "exec-1",
-                    "label": "Додати вимогу",
-                    "before": "було",
-                    "after": "стало",
+                    "label": "Add a requirement",
+                    "before": "before",
+                    "after": "after",
                 }
             ],
         },
         **CONTEXT,
     )
-    report.points[0].user_note = "Моє бачення"
+    report.points[0].user_note = "My feedback"
     report.edits[0].accepted = False
     path = save_report(report, tmp_path)
     restored = load_report(tmp_path)
     assert path.name == CALIBRATION_FILE
     assert restored is not None
-    assert restored.points[0].user_note == "Моє бачення"
+    assert restored.points[0].user_note == "My feedback"
     assert restored.edits[0].accepted is False
-    assert restored.task_title == "Зробити карту"
+    assert restored.task_title == "Create a map"
     assert restored.node_reviews[0].node_title == "Executor"
     assert restored.node_reviews[0].score == 92
     assert json.loads(path.read_text(encoding="utf-8"))["attempt"] == 1
@@ -231,7 +231,7 @@ def test_load_report_returns_none_when_nothing_is_saved(tmp_path: Path) -> None:
 
 
 def test_load_report_returns_none_for_a_broken_file(tmp_path: Path) -> None:
-    (tmp_path / CALIBRATION_FILE).write_text("не json", encoding="utf-8")
+    (tmp_path / CALIBRATION_FILE).write_text("not json", encoding="utf-8")
     assert load_report(tmp_path) is None
 
 
@@ -240,16 +240,16 @@ def test_user_notes_text_collects_only_filled_notes() -> None:
         node_id="n1",
         node_title="Stop",
         task_id="t1",
-        task_title="Задача",
+        task_title="Assignment",
         workflow_name="Flow",
         attempt=1,
         threshold=1,
         points=[
-            RejectionPoint(title="Раз", user_note="Виправити так"),
-            RejectionPoint(title="Два", user_note="   "),
+            RejectionPoint(title="One", user_note="Fix it this way"),
+            RejectionPoint(title="Two", user_note="   "),
         ],
     )
-    assert report.user_notes_text() == "- Раз: Виправити так"
+    assert report.user_notes_text() == "- One: Fix it this way"
 
 
 def test_accepted_edits_filters_by_flag() -> None:
@@ -257,29 +257,29 @@ def test_accepted_edits_filters_by_flag() -> None:
         node_id="n1",
         node_title="Stop",
         task_id="t1",
-        task_title="Задача",
+        task_title="Assignment",
         workflow_name="Flow",
         attempt=1,
         threshold=1,
         edits=[
-            ProposedEdit(target="task_prompt", label="так", before="a", after="b"),
+            ProposedEdit(target="task_prompt", label="yes", before="a", after="b"),
             ProposedEdit(
                 target="task_prompt",
-                label="ні",
+                label="no",
                 before="a",
                 after="b",
                 accepted=False,
             ),
         ],
     )
-    assert [edit.label for edit in report.accepted_edits()] == ["так"]
+    assert [edit.label for edit in report.accepted_edits()] == ["yes"]
 
 
 def build_flow(workspace: Path) -> tuple[Workflow, dict[str, FlowNode]]:
-    workflow = Workflow(name="Калібрація", workspace=str(workspace))
+    workflow = Workflow(name="Calibration", workspace=str(workspace))
     manager = FlowNode.create("tasks_manager")
     manager.config["tasks"] = [
-        {"id": "task-1", "prompt": "Зробити карту", "attachments": []}
+        {"id": "task-1", "prompt": "Create a map", "attachments": []}
     ]
     executor = FlowNode.create("executor")
     executor.config["model"] = "executor-model"
@@ -326,33 +326,33 @@ def rejecting_responder(payload: object) -> str:
             {
                 "verdict": False,
                 "score": 3,
-                "reason": "Пропорції поламані",
-                "must_fix": ["Вирівняти сітку"],
+                "reason": "Incorrect proportions",
+                "must_fix": ["Align the grid"],
             },
             ensure_ascii=False,
         )
     if model == "calibrator-model":
         return json.dumps(
             {
-                "summary": "Скіл не описує сітку",
-                "root_cause": "У SKILL.md немає правила",
+                "summary": "The skill does not describe the grid",
+                "root_cause": "SKILL.md has no rule",
                 "skills_missing": ["birds-map"],
                 "points": [
-                    {"title": "Сітка з'їхала", "detail": "", "images": []}
+                    {"title": "The grid shifted", "detail": "", "images": []}
                 ],
                 "edits": [
                     {
                         "target": "task_prompt",
                         "task_id": "task-1",
-                        "label": "Уточнити сітку",
-                        "before": "Зробити карту",
-                        "after": "Зробити карту з об'єктами у вузлах сітки",
+                        "label": "Clarify the grid",
+                        "before": "Create a map",
+                        "after": "Create a map with objects on grid points",
                     }
                 ],
             },
             ensure_ascii=False,
         )
-    return "готово"
+    return "done"
 
 
 def test_calibrator_pauses_the_flow_on_the_first_rejection(
@@ -373,10 +373,10 @@ def test_calibrator_pauses_the_flow_on_the_first_rejection(
     assert request["type"] == "calibration"
     assert request["node_id"] == nodes["stop"].id
     assert request["trigger"] == "qa_rejection"
-    assert "Рев'ювер відхилив" in request["question"]
+    assert "The reviewer rejected" in request["question"]
     report = request["report"]
     assert report["task_id"] == "task-1"
-    assert report["points"][0]["title"] == "Сітка з'їхала"
+    assert report["points"][0]["title"] == "The grid shifted"
     assert report["edits"][0]["target"] == "task_prompt"
     assert sum(
         call["model"] == "executor-model"
@@ -395,7 +395,7 @@ def test_calibrator_identifies_user_feedback_instead_of_qa_rejection(
                 {
                     "verdict": True,
                     "score": 95,
-                    "reason": "Результат правильний",
+                    "reason": "The result is correct",
                     "must_fix": [],
                 },
                 ensure_ascii=False,
@@ -411,7 +411,7 @@ def test_calibrator_identifies_user_feedback_instead_of_qa_rejection(
     checkpoint = first.run()
     assert first.outputs[nodes["result"].id].status == "waiting"
 
-    feedback = "Згрупуй кіоск із товарами"
+    feedback = "Group the kiosk with the products"
     events: list[dict] = []
     resumed = WorkflowRunner(
         workflow,
@@ -434,8 +434,8 @@ def test_calibrator_identifies_user_feedback_instead_of_qa_rejection(
         and event.get("request", {}).get("type") == "calibration"
     )
     assert request["trigger"] == "user_feedback"
-    assert "Користувач надіслав правки" in request["question"]
-    assert "Рев'ювер відхилив" not in request["question"]
+    assert "The user requested changes" in request["question"]
+    assert "The reviewer rejected" not in request["question"]
 
 
 def test_calibrator_resumes_the_reviewer_thread(
@@ -570,31 +570,31 @@ def test_optimizer_receives_executor_qa_steps_and_work_review(
                 {
                     "verdict": False,
                     "score": 3,
-                    "reason": "Пропорції поламані",
-                    "must_fix": ["Вирівняти сітку"],
+                    "reason": "Incorrect proportions",
+                    "must_fix": ["Align the grid"],
                 },
                 ensure_ascii=False,
             )
         if call.get("model") == "calibrator-model":
             return json.dumps(
                 {
-                    "summary": "Є коротший маршрут",
+                    "summary": "A shorter route exists",
                     "node_reviews": [
                         {
                             "node_id": nodes["executor"].id,
-                            "node_title": "Застаріла назва",
+                            "node_title": "Obsolete name",
                             "score": 70,
-                            "summary": "Зайва дія",
+                            "summary": "Unnecessary action",
                             "findings": [],
-                            "recommendations": ["Скоротити маршрут"],
+                            "recommendations": ["Shorten the route"],
                         },
                         {
                             "node_id": nodes["reviewer"].id,
-                            "node_title": "Застаріла назва",
+                            "node_title": "Obsolete name",
                             "score": 80,
-                            "summary": "Перевірка неточна",
+                            "summary": "The check is inaccurate",
                             "findings": [],
-                            "recommendations": ["Додати доказ"],
+                            "recommendations": ["Add evidence"],
                         },
                     ],
                     "edits": [
@@ -608,7 +608,7 @@ def test_optimizer_receives_executor_qa_steps_and_work_review(
                         {
                             "target": "node_prompt",
                             "node_id": nodes["executor"].id,
-                            "label": "Executor prompt заборонено",
+                            "label": "Executor prompt forbidden",
                             "before": "a",
                             "after": "b",
                         },
@@ -629,7 +629,7 @@ def test_optimizer_receives_executor_qa_steps_and_work_review(
                         {
                             "target": "task_prompt",
                             "task_id": "task-1",
-                            "label": "Task prompt заборонено",
+                            "label": "Task prompt forbidden",
                             "before": "a",
                             "after": "b",
                         },
@@ -637,7 +637,7 @@ def test_optimizer_receives_executor_qa_steps_and_work_review(
                 },
                 ensure_ascii=False,
             )
-        return "готово"
+        return "done"
 
     monkeypatch.setattr(codex_adapter, "FAKE_RESPONDER", responder)
     events: list[dict] = []
@@ -660,7 +660,7 @@ def test_optimizer_receives_executor_qa_steps_and_work_review(
     assert '"duration_seconds"' in calibrator_call["prompt"]
     assert '"steps"' in calibrator_call["prompt"]
     assert '"generated_files"' in calibrator_call["prompt"]
-    assert "Пропорції поламані" in calibrator_call["prompt"]
+    assert "Incorrect proportions" in calibrator_call["prompt"]
 
     request = next(
         event["request"]
@@ -714,14 +714,14 @@ def test_broken_agent_answer_still_produces_a_report(
                 {
                     "verdict": False,
                     "score": 1,
-                    "reason": "Погано",
-                    "must_fix": ["Переробити все"],
+                    "reason": "Bad",
+                    "must_fix": ["Redo everything"],
                 },
                 ensure_ascii=False,
             )
         if call.get("model") == "calibrator-model":
-            return "я подумав і вирішив відповісти текстом"
-        return "готово"
+            return "I thought it over and decided to reply with plain text"
+        return "done"
 
     monkeypatch.setattr(codex_adapter, "FAKE_RESPONDER", responder)
     workflow, _nodes = build_flow(tmp_path)
@@ -735,7 +735,7 @@ def test_broken_agent_answer_still_produces_a_report(
         if event["type"] == "intervention_required"
     )
     assert request["report"]["analysis_error"]
-    assert request["report"]["points"][0]["title"] == "Переробити все"
+    assert request["report"]["points"][0]["title"] == "Redo everything"
 
 
 def test_checkpoint_round_trips(tmp_path: Path) -> None:
@@ -805,7 +805,7 @@ def test_find_pending_run_ignores_other_projects(tmp_path: Path) -> None:
 
 
 def test_load_checkpoint_returns_none_for_a_broken_file(tmp_path: Path) -> None:
-    (tmp_path / CHECKPOINT_FILE).write_text("не json", encoding="utf-8")
+    (tmp_path / CHECKPOINT_FILE).write_text("not json", encoding="utf-8")
     assert load_checkpoint(tmp_path) is None
 
 
@@ -816,35 +816,35 @@ def test_apply_rewrites_a_task_prompt(tmp_path: Path) -> None:
         ProposedEdit(
             target="task_prompt",
             task_id="task-1",
-            label="Уточнити",
-            before="Зробити карту",
-            after="Зробити карту з сіткою",
+            label="Clarify",
+            before="Create a map",
+            after="Create a map with a grid",
         )
     ]
     applied = apply_edits(report, workflow, skills_root=tmp_path / "skills")
     assert [item.ok for item in applied] == [True]
     assert nodes["manager"].config["tasks"][0]["prompt"] == (
-        "Зробити карту з сіткою"
+        "Create a map with a grid"
     )
 
 
 def test_apply_replaces_a_fragment_inside_node_instructions(tmp_path: Path) -> None:
     workflow, nodes = build_flow(tmp_path)
-    nodes["executor"].config["instructions"] = "Роби добре.\nНе поспішай."
+    nodes["executor"].config["instructions"] = "Do a good job.\nTake your time."
     report = parse_report({}, **{**CONTEXT, "node_id": nodes["stop"].id})
     report.edits = [
         ProposedEdit(
             target="node_instructions",
             node_id=nodes["executor"].id,
-            label="Уточнити",
-            before="Роби добре.",
-            after="Роби добре й перевіряй сітку.",
+            label="Clarify",
+            before="Do a good job.",
+            after="Do a good job and check the grid.",
         )
     ]
     applied = apply_edits(report, workflow, skills_root=tmp_path / "skills")
     assert applied[0].ok is True
     assert nodes["executor"].config["instructions"] == (
-        "Роби добре й перевіряй сітку.\nНе поспішай."
+        "Do a good job and check the grid.\nTake your time."
     )
 
 
@@ -853,8 +853,8 @@ def test_apply_rewrites_a_skill_file_and_backs_it_up(tmp_path: Path) -> None:
     directory = skills_root / "birds-map"
     directory.mkdir(parents=True)
     (directory / "SKILL.md").write_text(
-        "---\nname: birds-map\ndescription: Карта\n---\n\n"
-        "Став об'єкти красиво.\n",
+        "---\nname: birds-map\ndescription: Map\n---\n\n"
+        "Arrange the objects nicely.\n",
         encoding="utf-8",
     )
     workflow, nodes = build_flow(tmp_path)
@@ -864,9 +864,9 @@ def test_apply_rewrites_a_skill_file_and_backs_it_up(tmp_path: Path) -> None:
             target="skill_file",
             skill="birds-map",
             path=str(directory / "SKILL.md"),
-            label="Правило сітки",
-            before="Став об'єкти красиво.",
-            after="Став об'єкти у вузли сітки.",
+            label="Grid rule",
+            before="Arrange the objects nicely.",
+            after="Place objects on grid points.",
         )
     ]
     applied = apply_edits(
@@ -876,17 +876,17 @@ def test_apply_rewrites_a_skill_file_and_backs_it_up(tmp_path: Path) -> None:
         backups_root=tmp_path / "backups",
     )
     assert applied[0].ok is True
-    assert "у вузли сітки" in (directory / "SKILL.md").read_text(encoding="utf-8")
+    assert "on grid points" in (directory / "SKILL.md").read_text(encoding="utf-8")
     backups = list((tmp_path / "backups" / "birds-map").iterdir())
     assert len(backups) == 1
-    assert "красиво" in (backups[0] / "SKILL.md").read_text(encoding="utf-8")
+    assert "nicely" in (backups[0] / "SKILL.md").read_text(encoding="utf-8")
 
 
 def test_apply_reports_a_fragment_that_no_longer_matches(tmp_path: Path) -> None:
     skills_root = tmp_path / "skills"
     directory = skills_root / "birds-map"
     directory.mkdir(parents=True)
-    (directory / "SKILL.md").write_text("зовсім інший текст", encoding="utf-8")
+    (directory / "SKILL.md").write_text("completely different text", encoding="utf-8")
     workflow, nodes = build_flow(tmp_path)
     report = parse_report({}, **{**CONTEXT, "node_id": nodes["stop"].id})
     report.edits = [
@@ -894,9 +894,9 @@ def test_apply_reports_a_fragment_that_no_longer_matches(tmp_path: Path) -> None
             target="skill_file",
             skill="birds-map",
             path=str(directory / "SKILL.md"),
-            label="Правило",
-            before="цього фрагмента там немає",
-            after="нове",
+            label="Rule",
+            before="this fragment is missing",
+            after="new",
         )
     ]
     applied = apply_edits(
@@ -906,21 +906,21 @@ def test_apply_reports_a_fragment_that_no_longer_matches(tmp_path: Path) -> None
         backups_root=tmp_path / "b",
     )
     assert applied[0].ok is False
-    assert "не знайдено" in applied[0].message
+    assert "not found" in applied[0].message
 
 
 def test_apply_refuses_a_path_outside_the_skills_root(tmp_path: Path) -> None:
     workflow, nodes = build_flow(tmp_path)
     outside = tmp_path / "secret.md"
-    outside.write_text("таємниця", encoding="utf-8")
+    outside.write_text("secret", encoding="utf-8")
     report = parse_report({}, **{**CONTEXT, "node_id": nodes["stop"].id})
     report.edits = [
         ProposedEdit(
             target="skill_file",
             path=str(outside),
-            label="Небезпечна правка",
-            before="таємниця",
-            after="зламано",
+            label="Unsafe edit",
+            before="secret",
+            after="broken",
         )
     ]
     applied = apply_edits(
@@ -930,7 +930,7 @@ def test_apply_refuses_a_path_outside_the_skills_root(tmp_path: Path) -> None:
         backups_root=tmp_path / "b",
     )
     assert applied[0].ok is False
-    assert outside.read_text(encoding="utf-8") == "таємниця"
+    assert outside.read_text(encoding="utf-8") == "secret"
 
 
 def test_apply_refuses_a_script_file(tmp_path: Path) -> None:
@@ -940,7 +940,7 @@ def test_apply_refuses_a_script_file(tmp_path: Path) -> None:
     script = directory / "run.py"
     script.write_text("print(1)", encoding="utf-8")
     (skills_root / "birds-map" / "SKILL.md").write_text(
-        "---\nname: birds-map\ndescription: Карта\n---\n", encoding="utf-8"
+        "---\nname: birds-map\ndescription: Map\n---\n", encoding="utf-8"
     )
     workflow, nodes = build_flow(tmp_path)
     report = parse_report({}, **{**CONTEXT, "node_id": nodes["stop"].id})
@@ -948,7 +948,7 @@ def test_apply_refuses_a_script_file(tmp_path: Path) -> None:
         ProposedEdit(
             target="skill_file",
             path=str(script),
-            label="Правка коду",
+            label="Code edit",
             before="print(1)",
             after="print(2)",
         )
@@ -970,21 +970,21 @@ def test_apply_skips_unchecked_edits(tmp_path: Path) -> None:
         ProposedEdit(
             target="task_prompt",
             task_id="task-1",
-            label="Не застосовувати",
-            before="Зробити карту",
-            after="Не має статися",
+            label="Do not apply",
+            before="Create a map",
+            after="Should not happen",
             accepted=False,
         )
     ]
     assert apply_edits(report, workflow, skills_root=tmp_path / "s") == []
-    assert nodes["manager"].config["tasks"][0]["prompt"] == "Зробити карту"
+    assert nodes["manager"].config["tasks"][0]["prompt"] == "Create a map"
 
 
 def test_pin_skills_adds_them_to_the_executor(tmp_path: Path) -> None:
     skills_root = tmp_path / "skills"
     (skills_root / "image-cutout").mkdir(parents=True)
     (skills_root / "image-cutout" / "SKILL.md").write_text(
-        "---\nname: image-cutout\ndescription: Фон\n---\n", encoding="utf-8"
+        "---\nname: image-cutout\ndescription: Background\n---\n", encoding="utf-8"
     )
     workflow, nodes = build_flow(tmp_path)
     pinned = pin_skills(
@@ -1002,6 +1002,6 @@ def test_pin_skills_ignores_unknown_names(tmp_path: Path) -> None:
     assert pin_skills(
         workflow,
         nodes["executor"].id,
-        ["не-існує"],
+        ["does-not-exist"],
         skills_root=tmp_path / "skills",
     ) == []

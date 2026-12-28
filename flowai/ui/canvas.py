@@ -2,21 +2,39 @@ from __future__ import annotations
 
 import math
 import time
+from functools import lru_cache
 from typing import Any
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    QEasingCurve,
+    QPoint,
+    QPointF,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    QVariantAnimation,
+    Signal,
+    Slot,
+)
 from PySide6.QtGui import (
     QColor,
+    QHideEvent,
+    QImage,
     QKeyEvent,
     QPainter,
     QPainterPath,
     QPainterPathStroker,
+    QPaintEvent,
     QPen,
     QPolygonF,
+    QResizeEvent,
+    QShowEvent,
+    QWheelEvent,
 )
 from PySide6.QtWidgets import (
     QFrame,
-    QGraphicsDropShadowEffect,
+    QGraphicsEffect,
     QGraphicsItem,
     QGraphicsObject,
     QGraphicsPathItem,
@@ -39,14 +57,15 @@ from ..models import (
     managed_task_title,
     normalize_managed_tasks,
 )
-from .design import COLORS, RADII, SHADOW_ALPHA, SHADOW_BLUR
-from .motion import pulse
+from .design import COLORS, DURATION, RADII, SHADOW_ALPHA, SHADOW_BLUR
+from .motion import draw_spinner, pulse
 
 NODE_WIDTH = DEFAULT_NODE_WIDTH
 NODE_HEIGHT = DEFAULT_NODE_HEIGHT
 MIN_NODE_WIDTH = 180.0
 MIN_NODE_HEIGHT = 130.0
 RESIZE_MARGIN = 9.0
+DEFAULT_CANVAS = QRectF(-5000, -5000, 10000, 10000)
 
 PORT_COLORS = {
     DEFAULT_PORT: "#A78BFA",
@@ -130,16 +149,21 @@ class PortItem(QGraphicsObject):
         label: str = "",
     ) -> None:
         super().__init__(node_item)
-        self.node_item = node_item
         self.port_type = port_type
         self.name = name
         self.label = label
+        # Keep the circle and label stationary while the edge dashes move.
+        self.setCacheMode(QGraphicsItem.CacheMode.DeviceCoordinateCache)
         self.setAcceptHoverEvents(True)
         self._hovered = False
         self._connection_target = False
         self._press_scene_pos: QPointF | None = None
         self._dragging_connection = False
         self.setCursor(Qt.CursorShape.CrossCursor)
+
+    @property
+    def node_item(self) -> NodeItem:
+        return self.parentItem()
 
     def boundingRect(self) -> QRectF:
         if self.label:
@@ -253,6 +277,74 @@ class PortItem(QGraphicsObject):
         super().mouseReleaseEvent(event)
 
 
+class NodeShadow(QGraphicsEffect):
+    """Reuse one soft mask for all node sizes to keep text and ports sharp."""
+
+    PAD = SHADOW_BLUR // 2
+    CORNER = PAD + RADII["md"]
+
+    @classmethod
+    @lru_cache(maxsize=1)
+    def _mask(cls) -> QImage:
+        size = 2 * cls.CORNER + 1
+        image = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
+        image.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(image)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        for inset in range(cls.PAD):
+            alpha = round(SHADOW_ALPHA * (inset + 1) / cls.PAD**2)
+            painter.setBrush(QColor(0, 0, 0, alpha))
+            radius = cls.CORNER - inset
+            painter.drawRoundedRect(
+                QRectF(inset, inset, size - 2 * inset, size - 2 * inset), radius, radius
+            )
+        painter.end()
+        return image
+
+    @classmethod
+    @lru_cache(maxsize=64)
+    def _slices(cls, width: float, height: float) -> list[tuple[QRectF, QRectF]]:
+        # Stretch only straight sections. Skip the center behind the opaque node.
+        c, p = cls.CORNER, cls.PAD
+        src = ((0, c), (c, 1), (c + 1, c))
+
+        def axis(span: float) -> tuple:
+            return ((-p, c), (c - p, span + 2 * (p - c)), (span + p - c, c))
+
+        return [
+            (QRectF(x, y + 6, w, h), QRectF(src[i][0], src[j][0], src[i][1], src[j][1]))
+            for i, (x, w) in enumerate(axis(width))
+            for j, (y, h) in enumerate(axis(height))
+            if i != 1 or j != 1
+        ]
+
+    def boundingRectFor(self, rect: QRectF) -> QRectF:
+        return rect.adjusted(-self.PAD, -self.PAD, self.PAD, self.PAD + 6)
+
+    def draw(self, painter: QPainter) -> None:
+        rect = self.parent().boundingRect()
+        mask = self._mask()
+        for target, source in self._slices(rect.width(), rect.height()):
+            painter.drawImage(target, mask, source)
+        self.drawSource(painter)
+
+
+class NodeMotionLayer(QGraphicsItem):
+    """Uncached details above static node content and below the ports."""
+
+    def __init__(self, node: NodeItem) -> None:
+        super().__init__(node)
+        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self.setZValue(-0.5)
+
+    def boundingRect(self) -> QRectF:
+        return self.parentItem().boundingRect()
+
+    def paint(self, painter: QPainter, option: Any, widget: Any = None) -> None:
+        self.parentItem().paint_motion(painter)
+
+
 class NodeItem(QGraphicsObject):
     def __init__(self, model: FlowNode) -> None:
         super().__init__()
@@ -265,6 +357,11 @@ class NodeItem(QGraphicsObject):
         self.stage_current = 0
         self.stage_total = 0
         self.stage_name = ""
+        self._stage_from = 0.0
+        self._stage_changed_at = 0.0
+        self._motion_layer: NodeMotionLayer | None = None
+        self._layer_active = False
+        self._running_rows: list[int] = []
         self.attention = False
         self.task_states = self._configured_task_states()
         self.port_counts: dict[str, int] = {}
@@ -280,16 +377,14 @@ class NodeItem(QGraphicsObject):
         self.setFlags(
             QGraphicsItem.GraphicsItemFlag.ItemIsMovable
             | QGraphicsItem.GraphicsItemFlag.ItemIsSelectable
-            | QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges
         )
         self.setAcceptHoverEvents(True)
         self.setCacheMode(QGraphicsItem.CacheMode.DeviceCoordinateCache)
         self.setPos(model.x, model.y)
-        shadow = QGraphicsDropShadowEffect()
-        shadow.setBlurRadius(SHADOW_BLUR)
-        shadow.setOffset(0, 6)
-        shadow.setColor(QColor(0, 0, 0, SHADOW_ALPHA))
-        self.setGraphicsEffect(shadow)
+        self._last_position = self.pos()
+        self.xChanged.connect(self._position_changed)
+        self.yChanged.connect(self._position_changed)
+        self.setGraphicsEffect(NodeShadow(self))
 
         self.input_port: PortItem | None = None
         self.input_ports: dict[str, PortItem] = {}
@@ -353,6 +448,7 @@ class NodeItem(QGraphicsObject):
                 item["status"] = str(previous.get("status", "pending"))
                 item["seconds"] = float(previous.get("seconds", 0.0) or 0.0)
         self.task_states = configured
+        self._index_running_rows()
         self.resize_to(
             self.node_width,
             max(self.node_height, self._minimum_height()),
@@ -364,11 +460,12 @@ class NodeItem(QGraphicsObject):
         """Resize this node, persist the dimensions, and keep its edges attached."""
         new_width = max(MIN_NODE_WIDTH, float(width))
         new_height = max(self._minimum_height(), float(height))
-        if (
-            math.isclose(new_width, self.node_width, abs_tol=0.01)
-            and math.isclose(new_height, self.node_height, abs_tol=0.01)
+        if math.isclose(new_width, self.node_width, abs_tol=0.01) and math.isclose(
+            new_height, self.node_height, abs_tol=0.01
         ):
             return False
+        if self._motion_layer is not None:
+            self._motion_layer.prepareGeometryChange()
         self.prepareGeometryChange()
         self.node_width = new_width
         self.node_height = new_height
@@ -381,6 +478,8 @@ class NodeItem(QGraphicsObject):
         scene = self.scene()
         if notify and isinstance(scene, FlowScene) and not scene.loading:
             scene.model_changed.emit()
+        if isinstance(scene, FlowScene) and not scene.loading:
+            scene.node_geometry_changed(self)
         return True
 
     def _layout_ports(self) -> None:
@@ -427,39 +526,58 @@ class NodeItem(QGraphicsObject):
     def boundingRect(self) -> QRectF:
         return QRectF(0, 0, self.node_width, self.node_height)
 
+    def set_zoom_cache(self, scale: float | None) -> None:
+        # During a gesture, Qt scales the static snapshot. Once the scale
+        # settles, draw text and ports in physical screen pixels again.
+        for part in (self, *self.input_ports.values(), *self.output_ports.values()):
+            if scale is None:
+                part.setCacheMode(QGraphicsItem.CacheMode.DeviceCoordinateCache)
+                continue
+            bounds = part.boundingRect()
+            size = QSize(
+                math.ceil(bounds.width() * scale), math.ceil(bounds.height() * scale)
+            )
+            part.setCacheMode(QGraphicsItem.CacheMode.ItemCoordinateCache, size)
+
+    def advance_frame(self) -> None:
+        # Skip transient states that disappear between frames to avoid allocations.
+        layer = self._motion_layer
+        if layer is None:
+            self._motion_layer = NodeMotionLayer(self)
+        elif self._layer_active:
+            layer.update()
+            return
+        else:
+            layer.show()
+        self._layer_active = True
+        self.set_shadow_enabled(False)
+        self.update()
+
+    def finish_motion(self) -> None:
+        if self._layer_active and self._motion_layer is not None:
+            self._layer_active = False
+            self._motion_layer.hide()
+            self.update()
+
     def paint(self, painter: QPainter, option: Any, widget: Any = None) -> None:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         background = QColor(COLORS["surface_raised"])
-        if self.attention:
-            wave = self._running_pulse()
-            border = self._blend_color(
-                QColor(COLORS["border"]), QColor(COLORS["warning"]), wave
-            )
-            width = 1.5 + 1.5 * wave
-        elif self.status == "running":
-            wave = self._running_pulse()
-            border = self._blend_color(
-                QColor(COLORS["border"]),
-                QColor(NODE_COLORS.get(self.model.kind, COLORS["accent"])),
-                wave,
-            )
-            width = 1.5 + 1.5 * wave
-            background = self._blend_color(
-                QColor(COLORS["surface_raised"]), border, 0.08 + 0.12 * wave
-            )
+        header_color = QColor(NODE_COLORS.get(self.model.kind, "#64748B"))
+        active = self.attention or self.status == "running"
+        if active:
+            accent = QColor(COLORS["warning"]) if self.attention else header_color
+            background = self._blend_color(background, accent, 0.08)
+            painter.setPen(Qt.PenStyle.NoPen)
         elif self.isSelected():
-            border = QColor(COLORS["focus"])
-            width = 2
+            painter.setPen(QPen(QColor(COLORS["focus"]), 2))
         else:
-            border = QColor(COLORS["border"])
-            width = 1
-        painter.setPen(QPen(border, width))
+            painter.setPen(QPen(QColor(COLORS["border"]), 1))
         painter.setBrush(background)
         painter.drawRoundedRect(self.boundingRect(), RADII["md"], RADII["md"])
 
         header = QRectF(0, 0, self.node_width, 36)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(NODE_COLORS.get(self.model.kind, "#64748B")))
+        painter.setBrush(header_color)
         painter.drawRoundedRect(header, RADII["md"], RADII["md"])
         painter.drawRect(QRectF(0, 26, self.node_width, 10))
 
@@ -489,9 +607,14 @@ class NodeItem(QGraphicsObject):
 
         if self.model.kind == "tasks_manager":
             self._paint_tasks(painter)
-            self._paint_resize_handle(painter)
-            return
+        else:
+            self._paint_details(painter)
+        if not self._layer_active:
+            self.paint_motion(painter)
+        self._paint_resize_handle(painter)
 
+    def _paint_details(self, painter: QPainter) -> None:
+        font = painter.font()
         painter.setPen(QColor("#94A3B8"))
         font.setBold(False)
         font.setPointSize(8)
@@ -511,27 +634,86 @@ class NodeItem(QGraphicsObject):
             "skipped": "#94A3B8",
             "waiting": "#FBBF24",
         }
-        painter.setBrush(QColor(status_colors.get(self.status, "#64748B")))
         painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(status_colors.get(self.status, "#64748B")))
         painter.drawEllipse(QRectF(14, 78, 8, 8))
         stage_active = self.status == "running" and bool(self.stage_name)
         stage_color = QColor("#86EFAC") if stage_active else QColor("#94A3B8")
-        if stage_active:
-            stage_color.setAlpha(round(145 + 110 * self._running_pulse()))
         painter.setPen(stage_color)
         painter.drawText(
             QRectF(28, 70, self.node_width - 40, 24),
             Qt.AlignmentFlag.AlignVCenter,
             self.stage_name if stage_active else self.status,
         )
+        if self.running_started_at is None:
+            self._paint_clock(painter)
+
+    def paint_motion(self, painter: QPainter) -> None:
+        scene = self.scene()
+        reduced = isinstance(scene, FlowScene) and scene.reduced_motion
+        now = time.monotonic()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self.stage_total and self.status in {"running", "waiting"}:
+            header = QColor(NODE_COLORS.get(self.model.kind, "#64748B"))
+            fraction = self._stage_fraction(now, reduced)
+            painter.fillRect(
+                QRectF(0, 36, self.node_width, 3), QColor(255, 255, 255, 22)
+            )
+            painter.fillRect(
+                QRectF(0, 36, self.node_width * fraction, 3),
+                self._blend_color(header, QColor("white"), 0.55),
+            )
+        if self.attention or self.status == "running":
+            wave = 0.5 if reduced else self._running_pulse(now)
+            color = (
+                COLORS["warning"]
+                if self.attention
+                else NODE_COLORS.get(self.model.kind, COLORS["accent"])
+            )
+            border = self._blend_color(
+                QColor(color), QColor("white"), 0.08 + wave * 0.27
+            )
+            width = 1.5 + 0.8 * wave
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            inset = width / 2
+            painter.setPen(QPen(border, width))
+            painter.drawRoundedRect(
+                self.boundingRect().adjusted(inset, inset, -inset, -inset),
+                RADII["md"] - inset,
+                RADII["md"] - inset,
+            )
+            if self.status == "running" and self.model.kind != "tasks_manager":
+                radius = 6 + 1.5 * wave
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(34, 197, 94, round(38 + 28 * wave)))
+                painter.drawEllipse(QPointF(18, 82), radius, radius)
+        for row in self._running_rows:
+            if isinstance(scene, FlowScene) and scene.execution_paused:
+                y = 47 + row * 22
+                painter.fillRect(QRectF(15, y, 3, 11), QColor(COLORS["warning"]))
+                painter.fillRect(QRectF(21, y, 3, 11), QColor(COLORS["warning"]))
+                continue
+            draw_spinner(
+                painter,
+                QRectF(13, 46 + row * 22, 13, 13),
+                QColor("#60A5FA"),
+                0.0 if reduced else now,
+            )
+        if self.running_started_at is not None and self.model.kind != "tasks_manager":
+            font = painter.font()
+            font.setBold(False)
+            font.setPointSize(8)
+            painter.setFont(font)
+            self._paint_clock(painter, now)
+
+    def _paint_clock(self, painter: QPainter, now: float | None = None) -> None:
         painter.setPen(QColor("#CBD5E1"))
-        for index, line in enumerate(self._time_lines()):
+        for index, line in enumerate(self._time_lines(now)):
             painter.drawText(
                 QRectF(28, 92 + index * 15, self.node_width - 40, 15),
                 Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
                 line,
             )
-        self._paint_resize_handle(painter)
 
     def _paint_tasks(self, painter: QPainter) -> None:
         font = painter.font()
@@ -546,16 +728,11 @@ class NodeItem(QGraphicsObject):
                 painter.setPen(QPen(QColor("#4ADE80"), 2.2))
                 painter.drawLine(QPointF(14, y + 8), QPointF(18, y + 12))
                 painter.drawLine(QPointF(18, y + 12), QPointF(25, y + 4))
-            elif status == "running":
-                painter.setPen(QPen(QColor("#60A5FA"), 2.2))
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                angle = -round(time.monotonic() * 300 * 16)
-                painter.drawArc(QRectF(13, y + 2, 13, 13), angle, 250 * 16)
             elif status == "failed":
                 painter.setPen(QPen(QColor("#EF4444"), 2.4))
                 painter.drawLine(QPointF(14, y + 4), QPointF(24, y + 13))
                 painter.drawLine(QPointF(24, y + 4), QPointF(14, y + 13))
-            else:
+            elif status != "running":
                 painter.setPen(QPen(QColor("#64748B"), 1.5))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawEllipse(QRectF(16, y + 5, 7, 7))
@@ -566,7 +743,7 @@ class NodeItem(QGraphicsObject):
             else:
                 painter.setPen(QColor("#CBD5E1"))
             title = metrics.elidedText(
-                str(task.get("title", f"Завдання {index + 1}")),
+                str(task.get("title", f"Task {index + 1}")),
                 Qt.TextElideMode.ElideRight,
                 round(self.node_width - 116),
             )
@@ -588,9 +765,9 @@ class NodeItem(QGraphicsObject):
             1 for task in self.task_states if task.get("status") == "completed"
         )
         failed = sum(1 for task in self.task_states if task.get("status") == "failed")
-        summary = f"Виконано {completed}/{len(self.task_states)}"
+        summary = f"Completed {completed}/{len(self.task_states)}"
         if failed:
-            summary += f" · провалено {failed}"
+            summary += f" · failed {failed}"
         footer_y = self.node_height - 28
         painter.setPen(QColor("#94A3B8"))
         painter.drawText(
@@ -598,9 +775,7 @@ class NodeItem(QGraphicsObject):
             Qt.AlignmentFlag.AlignVCenter,
             summary,
         )
-        total = sum(
-            float(task.get("seconds", 0.0) or 0.0) for task in self.task_states
-        )
+        total = sum(float(task.get("seconds", 0.0) or 0.0) for task in self.task_states)
         painter.setPen(QColor("#CBD5E1"))
         painter.drawText(
             QRectF(self.node_width - 116, footer_y, 102, 18),
@@ -642,7 +817,7 @@ class NodeItem(QGraphicsObject):
             return "—"
         seconds = self.elapsed_seconds(now)
         if seconds < 60:
-            return f"{seconds:.1f} с"
+            return f"{seconds:.1f} s"
         minutes, remainder = divmod(seconds, 60)
         if minutes < 60:
             return f"{int(minutes):02d}:{remainder:04.1f}"
@@ -650,17 +825,19 @@ class NodeItem(QGraphicsObject):
         return f"{hours}:{minutes:02d}:{int(remainder):02d}"
 
     def _time_lines(self, now: float | None = None) -> list[str]:
-        values = list(self.duration_history)
+        count = len(self.duration_history)
+        values = self.duration_history[-2:]
         if self.running_started_at is not None:
             values.append(self.elapsed_seconds(now))
+            count += 1
         elif not values and self.duration_seconds > 0:
             values.append(self.duration_seconds)
         if not values:
-            return ["Час: —"]
-        start = max(0, len(values) - 2)
+            return ["Time: —"]
+        start = max(0, count - 2)
         lines = [
-            f"Час {index + 1}: {self._format_seconds(value)}"
-            for index, value in enumerate(values[start:], start=start)
+            f"Time {index + 1}: {self._format_seconds(value)}"
+            for index, value in enumerate(values[-2:], start=start)
         ]
         if start:
             lines[0] = "…  " + lines[0]
@@ -669,7 +846,7 @@ class NodeItem(QGraphicsObject):
     @staticmethod
     def _format_seconds(seconds: float) -> str:
         if seconds < 60:
-            return f"{seconds:.1f} с"
+            return f"{seconds:.1f} s"
         minutes, remainder = divmod(seconds, 60)
         if minutes < 60:
             return f"{int(minutes):02d}:{remainder:04.1f}"
@@ -681,28 +858,33 @@ class NodeItem(QGraphicsObject):
             model = str(self.model.config.get("model", "Codex"))
             reasoning = str(self.model.config.get("reasoning_effort", "medium"))
             sandbox = str(self.model.config.get("sandbox", "read-only"))
-            return f"{model} · Міркування: {reasoning}\n{sandbox}"
+            return f"{model} · Reasoning: {reasoning}\n{sandbox}"
         descriptions = {
-            "entry": "Вхідний промпт і вкладення",
-            "tasks_manager": "Черга послідовних завдань",
-            "result": "Розгалуження True/False",
+            "entry": "Input prompt and attachments",
+            "tasks_manager": "Sequential task queue",
+            "result": "True/False branching",
         }
         return descriptions.get(self.model.kind, self.model.kind)
 
-    def itemChange(self, change: QGraphicsItem.GraphicsItemChange, value: Any) -> Any:
-        if change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged:
-            position = self.pos()
-            self.model.x = round(position.x(), 2)
-            self.model.y = round(position.y(), 2)
-            for edge in self.edges:
-                edge.update_path()
-            scene = self.scene()
-            if isinstance(scene, FlowScene) and not scene.loading:
-                if scene.is_node_interaction_active():
-                    self._move_changed = True
-                else:
-                    scene.model_changed.emit()
-        return super().itemChange(change, value)
+    @Slot()
+    def _position_changed(self) -> None:
+        # itemChange also fires during child destruction.
+        # xChanged/yChanged see the complete new position. Emit once per setPos.
+        position = self.pos()
+        if position == self._last_position:
+            return
+        self._last_position = position
+        self.model.x = round(position.x(), 2)
+        self.model.y = round(position.y(), 2)
+        for edge in self.edges:
+            edge.update_path()
+        scene = self.scene()
+        if isinstance(scene, FlowScene) and not scene.loading:
+            scene.node_geometry_changed(self)
+            if scene.is_node_interaction_active():
+                self._move_changed = True
+            else:
+                scene.model_changed.emit()
 
     def _resize_mode_at(self, position: QPointF) -> str | None:
         near_right = self.node_width - RESIZE_MARGIN <= position.x() <= self.node_width
@@ -748,9 +930,7 @@ class NodeItem(QGraphicsObject):
             if resize_mode is not None:
                 self._resize_mode = resize_mode
                 self._resize_start_scene_pos = event.scenePos()
-                self._resize_start_size = QPointF(
-                    self.node_width, self.node_height
-                )
+                self._resize_start_size = QPointF(self.node_width, self.node_height)
                 self._resize_changed = False
                 self.setSelected(True)
                 self._show_resize_cursor(resize_mode)
@@ -820,20 +1000,42 @@ class NodeItem(QGraphicsObject):
         self.update()
 
     def set_stage(self, current: int, total: int, name: str) -> None:
-        self.stage_current = max(0, int(current))
-        self.stage_total = max(0, int(total))
+        current, total = max(0, int(current)), max(0, int(total))
+        if (current, total) != (self.stage_current, self.stage_total):
+            now = time.monotonic()
+            # Skip reverse animation when starting a pass or restoring a snapshot.
+            if current > self.stage_current and (
+                total == self.stage_total or current == 1
+            ):
+                self._stage_from = self._stage_fraction(now)
+            else:
+                self._stage_from = min(1.0, current / total) if total else 0.0
+            self._stage_changed_at = now
+        self.stage_current = current
+        self.stage_total = total
         self.stage_name = str(name)
         self.update()
+
+    def _stage_fraction(self, now: float, reduced: bool = False) -> float:
+        if not self.stage_total:
+            return 0.0
+        target = min(1.0, self.stage_current / self.stage_total)
+        if reduced or self.status != "running":
+            return target
+        t = (now - self._stage_changed_at) * 1000 / DURATION["base"]
+        if t >= 1:
+            return target
+        return target + (self._stage_from - target) * (1 - max(0.0, t)) ** 3
 
     def set_attention(self, attention: bool) -> None:
         self.attention = attention
         self.update()
 
     def set_shadow_enabled(self, enabled: bool) -> None:
-        """Увімкнути або вимкнути тінь ноди.
+        """Enable or disable the node shadow.
 
-        Розмиття тіні перераховується на кожен кадр, тож під час перетягування
-        воно подвоює вартість малювання й нода починає відставати від курсора.
+        During a drag or animation, limit the update region
+        to the node's own bounds.
         """
         effect = self.graphicsEffect()
         if effect is not None and effect.isEnabled() != enabled:
@@ -853,35 +1055,47 @@ class NodeItem(QGraphicsObject):
                     "title": str(
                         raw.get("title")
                         or previous.get("title")
-                        or f"Завдання {index + 1}"
+                        or f"Task {index + 1}"
                     ),
                     "status": str(raw.get("status", "pending")),
                     "seconds": float(raw.get("seconds", 0.0) or 0.0),
                 }
             )
-        if merged:
-            self.task_states = merged
+        self.task_states = merged or self._configured_task_states()
+        self._index_running_rows()
         self.update()
 
+    def _index_running_rows(self) -> None:
+        self._running_rows = [
+            i
+            for i, task in enumerate(self.task_states)
+            if task.get("status") == "running"
+        ]
+
     def has_active_task(self) -> bool:
-        return any(task.get("status") == "running" for task in self.task_states)
+        return bool(self._running_rows)
 
 
 class EdgeControlPointItem(QGraphicsObject):
     def __init__(self, edge: EdgeItem, index: int, position: QPointF) -> None:
         super().__init__(edge)
-        self.edge = edge
         self.index = index
         self._hovered = False
         self.setFlags(
             QGraphicsItem.GraphicsItemFlag.ItemIsMovable
             | QGraphicsItem.GraphicsItemFlag.ItemIsSelectable
-            | QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges
         )
         self.setAcceptHoverEvents(True)
         self.setCursor(Qt.CursorShape.OpenHandCursor)
         self.setZValue(2)
         self.setPos(position)
+        self._last_position = self.pos()
+        self.xChanged.connect(self._position_changed)
+        self.yChanged.connect(self._position_changed)
+
+    @property
+    def edge(self) -> EdgeItem:
+        return self.parentItem()
 
     def boundingRect(self) -> QRectF:
         return QRectF(-9, -9, 18, 18)
@@ -918,22 +1132,34 @@ class EdgeControlPointItem(QGraphicsObject):
     def mouseDoubleClickEvent(self, event: QGraphicsSceneMouseEvent) -> None:
         event.accept()
 
-    def itemChange(self, change: QGraphicsItem.GraphicsItemChange, value: Any) -> Any:
+    @Slot()
+    def _position_changed(self) -> None:
+        edge = self.edge
+        position = self.pos()
         if (
-            change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged
-            and not self.edge._syncing_control_points
-            and 0 <= self.index < len(self.edge.model.control_points)
+            position != self._last_position
+            and edge is not None
+            and not edge._syncing_control_points
+            and 0 <= self.index < len(edge.model.control_points)
         ):
-            position = self.pos()
-            self.edge.model.control_points[self.index] = {
+            self._last_position = position
+            edge.model.control_points[self.index] = {
                 "x": round(position.x(), 2),
                 "y": round(position.y(), 2),
             }
-            self.edge.update_path()
+            edge.update_path()
             scene = self.scene()
             if isinstance(scene, FlowScene) and not scene.loading:
                 scene.model_changed.emit()
-        return super().itemChange(change, value)
+
+
+class EdgeLabel(QGraphicsSimpleTextItem):
+    def paint(self, painter: QPainter, option: Any, widget: Any = None) -> None:
+        # A vertical bend can run directly under the label.
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#0B1220"))
+        painter.drawRoundedRect(self.boundingRect(), 4, 4)
+        super().paint(painter, option, widget)
 
 
 class EdgeItem(QGraphicsPathItem):
@@ -946,7 +1172,7 @@ class EdgeItem(QGraphicsPathItem):
         self.setFlags(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable)
         self.setZValue(-1)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.label_item = QGraphicsSimpleTextItem(self)
+        self.label_item = EdgeLabel(self)
         self.label_item.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
         self.label_item.setBrush(QColor("#CBD5E1"))
         self._syncing_control_points = True
@@ -980,6 +1206,7 @@ class EdgeItem(QGraphicsPathItem):
         ]
         path = _connection_path(start, end, control_points)
         self.setPath(path)
+        self._arrow = self._arrow_at_end(path)
         label = (
             self.model.label
             or f"{self.model.source_path} → {self.model.target_variable}"
@@ -990,35 +1217,54 @@ class EdgeItem(QGraphicsPathItem):
         self.label_item.setPos(
             middle.x() - bounds.width() / 2, middle.y() - bounds.height() - 6
         )
+        scene = self.scene()
+        if isinstance(scene, FlowScene):
+            if control_points:
+                scene.expand_canvas(self.sceneBoundingRect())
+            if self.is_active:
+                scene._sync_running_timer()
+
+    @staticmethod
+    def _arrow_at_end(path: QPainterPath) -> QPolygonF:
+        end = path.currentPosition()
+        delta = end - path.pointAtPercent(0.97)
+        length = math.hypot(delta.x(), delta.y())
+        if length < 0.001:
+            return QPolygonF()
+        direction = delta / length
+        # End the arrow before the port so the input circle cannot cover its tip.
+        tip = end - direction * 8
+        base = tip - direction * 9
+        normal = QPointF(-direction.y(), direction.x()) * 4.5
+        return QPolygonF([tip, base + normal, base - normal])
 
     def paint(self, painter: QPainter, option: Any, widget: Any = None) -> None:
         color = self._color()
+        path = self.path()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
         if self.is_active:
-            pen = QPen(color.lighter(130), 2.6)
-            pen.setStyle(Qt.PenStyle.CustomDashLine)
-            pen.setDashPattern([6, 5])
-            pen.setDashOffset((time.monotonic() * 14) % 11)
+            track = QColor(color)
+            track.setAlpha(115)
+            painter.setPen(QPen(track, 3))
+            painter.drawPath(path)
+            color = color.lighter(132)
+            pen = QPen(color, 2.6)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setDashPattern([5.0, 5.0])
+            scene = self.scene()
+            if not isinstance(scene, FlowScene) or not (
+                scene.reduced_motion or scene.execution_paused
+            ):
+                # A negative offset moves dashes from output to input, even on loops.
+                pen.setDashOffset(-((time.monotonic() * 20.0) % 10.0))
             painter.setPen(pen)
         else:
             painter.setPen(QPen(color, 3 if self.isSelected() else 2))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawPath(self.path())
-
-        end = self.path().pointAtPercent(1.0)
-        before = self.path().pointAtPercent(0.97)
-        angle = math.atan2(end.y() - before.y(), end.x() - before.x())
-        arrow_size = 9
-        p1 = end - QPointF(
-            math.cos(angle - math.pi / 6) * arrow_size,
-            math.sin(angle - math.pi / 6) * arrow_size,
-        )
-        p2 = end - QPointF(
-            math.cos(angle + math.pi / 6) * arrow_size,
-            math.sin(angle + math.pi / 6) * arrow_size,
-        )
+        painter.drawPath(path)
+        painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(color)
-        painter.drawPolygon(QPolygonF([end, p1, p2]))
+        painter.drawPolygon(self._arrow)
 
     def set_active(self, active: bool) -> None:
         if self.is_active != active:
@@ -1070,7 +1316,7 @@ class EdgeItem(QGraphicsPathItem):
         scene = self.scene()
         if isinstance(scene, FlowScene):
             scene.model_changed.emit()
-            scene.message.emit("Точку зв'язку створено — перетягніть її для вигину")
+            scene.message.emit("Control point added. Drag it to bend the edge.")
         return item
 
     def remove_control_point(self, item: EdgeControlPointItem) -> None:
@@ -1098,7 +1344,7 @@ class EdgeItem(QGraphicsPathItem):
 
 
 class ConnectionPreviewItem(QGraphicsPathItem):
-    """Тимчасова крива, яка слідує за курсором під час з'єднання."""
+    """Temporary curve that follows the cursor while connecting nodes."""
 
     def __init__(self, start: QPointF, port_name: str) -> None:
         super().__init__()
@@ -1123,12 +1369,20 @@ class FlowScene(QGraphicsScene):
     model_changed = Signal()
     message = Signal(str)
     attention_clicked = Signal(str)
+    workflow_replacing = Signal()
 
     def __init__(self) -> None:
         super().__init__()
         self.workflow = Workflow()
         self.node_items: dict[str, NodeItem] = {}
         self.edge_items: dict[str, EdgeItem] = {}
+        self._animated_nodes: dict[str, NodeItem] = {}
+        self._active_edge: EdgeItem | None = None
+        self._frame_nodes: dict[str, NodeItem] = {}
+        self._frame_edge: EdgeItem | None = None
+        self._view_rects: tuple[QRectF, ...] | None = None
+        self.reduced_motion = False
+        self.execution_paused = False
         self.pending_source: tuple[NodeItem, str] | None = None
         self.connection_preview: ConnectionPreviewItem | None = None
         self._preview_source: tuple[NodeItem, str] | None = None
@@ -1138,28 +1392,38 @@ class FlowScene(QGraphicsScene):
         self._pending_selection: FlowNode | FlowEdge | None = None
         self._selection_pending = False
         self.loading = False
-        self.setSceneRect(-5000, -5000, 10000, 10000)
+        self.setSceneRect(DEFAULT_CANVAS)
         self.selectionChanged.connect(self._selection_changed)
         self._running_timer = QTimer(self)
+        self._running_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._running_timer.setInterval(16)
-        self._running_timer.timeout.connect(self._update_running_nodes)
+        self._running_timer.timeout.connect(self._on_frame_timeout)
 
     def set_workflow(self, workflow: Workflow) -> None:
+        self.workflow_replacing.emit()
         self.loading = True
         self._interacting_node = None
         self._shadowed_items = []
         self._selection_pending = False
         self.cancel_connection_preview()
+        self._running_timer.stop()
+        self._animated_nodes.clear()
+        self._active_edge = None
+        self._frame_nodes.clear()
+        self._frame_edge = None
         self.clear()
         self.workflow = workflow
         self.node_items.clear()
         self.edge_items.clear()
         self.pending_source = None
-        self._running_timer.stop()
+        bounds = QRectF()
         for node in workflow.nodes:
             item = NodeItem(node)
             self.node_items[node.id] = item
             self.addItem(item)
+            bounds = bounds.united(
+                QRectF(node.x, node.y, item.node_width, item.node_height)
+            )
         for edge in workflow.edges:
             if edge.source in self.node_items and edge.target in self.node_items:
                 item = EdgeItem(
@@ -1167,6 +1431,9 @@ class FlowScene(QGraphicsScene):
                 )
                 self.edge_items[edge.id] = item
                 self.addItem(item)
+                if edge.control_points:
+                    bounds = bounds.united(item.sceneBoundingRect())
+        self.setSceneRect(DEFAULT_CANVAS.united(bounds.adjusted(-600, -600, 600, 600)))
         for result in workflow.nodes_of_kind("result"):
             result_item = self.node_items.get(result.id)
             if result_item is not None:
@@ -1174,12 +1441,25 @@ class FlowScene(QGraphicsScene):
         self.loading = False
         self.selection_object_changed.emit(None)
 
+    def expand_canvas(self, bounds: QRectF) -> None:
+        # Leave room for ports and centering. Expand in large increments
+        # so Qt does not update scroll bars for every pixel of a drag.
+        current = self.sceneRect()
+        if not current.contains(bounds.adjusted(-96, -96, 96, 96)):
+            self.setSceneRect(current.united(bounds.adjusted(-600, -600, 600, 600)))
+
+    def node_geometry_changed(self, item: NodeItem) -> None:
+        self.expand_canvas(item.sceneBoundingRect())
+        if item.model.id in self._animated_nodes:
+            self._sync_running_timer(item)
+
     def add_node(self, kind: str, position: QPointF) -> FlowNode:
         node = FlowNode.create(kind, position.x(), position.y())
         self.workflow.nodes.append(node)
         item = NodeItem(node)
         self.node_items[node.id] = item
         self.addItem(item)
+        self.expand_canvas(item.sceneBoundingRect())
         self.clearSelection()
         item.setSelected(True)
         self.model_changed.emit()
@@ -1191,12 +1471,12 @@ class FlowScene(QGraphicsScene):
             self.pending_source = (port.node_item, port.name)
             suffix = f" ({port.name.upper()})" if port.name != DEFAULT_PORT else ""
             self.message.emit(
-                f"Вибрано вихід «{port.node_item.model.title}»{suffix}. "
-                "Натисніть вхід іншої ноди."
+                f"Output selected “{port.node_item.model.title}”{suffix}. "
+                "Click an input on another node."
             )
             return
         if self.pending_source is None:
-            self.message.emit("Спочатку натисніть вихідний порт ноди")
+            self.message.emit("Click a node's output port first")
             return
         source, port_name = self.pending_source
         target = port.node_item
@@ -1224,7 +1504,7 @@ class FlowScene(QGraphicsScene):
         if source_info is None:
             return
         if target_port is None:
-            self.message.emit("З'єднання скасовано: відпустіть лінію на вхідному порті")
+            self.message.emit("Connection canceled. Release the line over an input port.")
             return
         source, port_name = source_info
         self._create_connection(source, port_name, target_port.node_item)
@@ -1277,7 +1557,7 @@ class FlowScene(QGraphicsScene):
         self, source: NodeItem, port_name: str, target: NodeItem
     ) -> bool:
         if source is target:
-            self.message.emit("Ноду не можна з'єднати саму із собою")
+            self.message.emit("A node cannot connect to itself")
             return False
         if any(
             edge.source == source.model.id
@@ -1285,7 +1565,7 @@ class FlowScene(QGraphicsScene):
             and edge.source_port == port_name
             for edge in self.workflow.edges
         ):
-            self.message.emit("Таке з'єднання вже існує")
+            self.message.emit("This connection already exists")
             return False
         edge = FlowEdge.create(source.model.id, target.model.id, port_name)
         if source.model.kind == "calibrator" and target.model.kind == "executor":
@@ -1300,7 +1580,7 @@ class FlowScene(QGraphicsScene):
         self.clearSelection()
         item.setSelected(True)
         self.model_changed.emit()
-        self.message.emit("З'єднання створено")
+        self.message.emit("Connection created")
         return True
 
     def delete_selection(self) -> None:
@@ -1323,6 +1603,8 @@ class FlowScene(QGraphicsScene):
         item = self.edge_items.pop(edge_id, None)
         source = item.source if item is not None else None
         if item:
+            if item is self._active_edge:
+                self.set_active_edge("")
             item.detach()
             self.removeItem(item)
         self.workflow.edges = [
@@ -1337,6 +1619,9 @@ class FlowScene(QGraphicsScene):
                 self._remove_edge(edge.id)
         item = self.node_items.pop(node_id, None)
         if item:
+            if self._animated_nodes.pop(node_id, None) is not None:
+                self._frame_nodes.pop(node_id, None)
+                self._sync_running_timer()
             self.removeItem(item)
         self.workflow.remove_node(node_id)
 
@@ -1362,9 +1647,7 @@ class FlowScene(QGraphicsScene):
     def begin_node_interaction(self, item: NodeItem) -> None:
         """Defer expensive selection consumers while a node may start moving.
 
-        Тінь ноди — це розмиття, яке Qt перераховує на кожному кадрі, поки
-        нода рухається. На час жесту вона вимикається в усіх нод, які поїдуть
-        разом із курсором, і повертається одразу після відпускання миші.
+        Disable shadows for the entire selection during the gesture.
         """
         self._interacting_node = item
         self._shadowed_items = [
@@ -1376,11 +1659,11 @@ class FlowScene(QGraphicsScene):
             node.set_shadow_enabled(False)
 
     def is_node_interaction_active(self) -> bool:
-        """Чи триває жест перетягування — байдуже, за яку ноду тягнуть.
+        """Tell whether a drag is active, regardless of which node was grabbed.
 
-        Qt рухає одразу всі вибрані ноди, тож відкладати треба зміни від
-        кожної з них. Якщо питати лише про ноду під курсором, решта вибраних
-        емітить model_changed на кожну подію руху миші.
+        Qt moves all selected nodes, so defer changes from every
+        node. Checking only the node under the cursor would make the other
+        selected nodes emit model_changed on every mouse move.
         """
         return self._interacting_node is not None
 
@@ -1390,7 +1673,7 @@ class FlowScene(QGraphicsScene):
             return
         self._interacting_node = None
         for node in self._shadowed_items:
-            node.set_shadow_enabled(True)
+            node.set_shadow_enabled(node.model.id not in self._animated_nodes)
         self._shadowed_items = []
         moved = [node for node in self.node_items.values() if node._move_changed]
         for node in moved:
@@ -1410,6 +1693,8 @@ class FlowScene(QGraphicsScene):
                 item.refresh_task_config()
                 item.refresh_port_labels()
                 item.update()
+                if model.kind == "tasks_manager":
+                    self._sync_running_timer(item)
             if model.kind == "tasks_manager":
                 for result in self.workflow.nodes_of_kind("result"):
                     result_item = self.node_items.get(result.id)
@@ -1431,17 +1716,22 @@ class FlowScene(QGraphicsScene):
             if item.model.kind == "tasks_manager":
                 item.set_task_states(item._configured_task_states())
             item.refresh_port_labels({})
-        self._running_timer.stop()
+        for item in self._animated_nodes.values():
+            item.finish_motion()
+            item.set_shadow_enabled(item not in self._shadowed_items)
+        self._animated_nodes.clear()
+        self._frame_nodes.clear()
+        self.set_active_edge("")
 
     def stop_animations(self) -> None:
-        """Зупинити 60-Гц перемальовування: полотно більше нікому показувати."""
+        """Stop the 60 Hz repaint loop once the canvas has no viewers."""
         self._running_timer.stop()
 
     def set_node_status(self, node_id: str, status: str) -> None:
         item = self.node_items.get(node_id)
         if item:
             item.set_status(status)
-        self._sync_running_timer()
+            self._sync_running_timer(item)
 
     def node_statuses(self) -> dict[str, str]:
         return {node_id: item.status for node_id, item in self.node_items.items()}
@@ -1460,6 +1750,8 @@ class FlowScene(QGraphicsScene):
         item = self.node_items.get(node_id)
         if item:
             item.set_runtime(duration_seconds, running_started_at, history)
+            if self.reduced_motion:
+                self._sync_running_timer(item)
 
     def apply_node_runtimes(
         self,
@@ -1475,7 +1767,7 @@ class FlowScene(QGraphicsScene):
                 starts.get(node_id),
                 all_histories.get(node_id, []),
             )
-        self._sync_running_timer()
+        self._refresh_frame_items()
 
     def set_node_stage(self, node_id: str, current: int, total: int, name: str) -> None:
         item = self.node_items.get(node_id)
@@ -1492,10 +1784,10 @@ class FlowScene(QGraphicsScene):
         if item is None:
             return
         item.set_attention(attention)
-        self._sync_running_timer()
+        self._sync_running_timer(item)
 
     def apply_port_counts(self, counts: dict[str, int]) -> None:
-        """counts: ключі виду "<node_id>:<port>" із чекпоінта запуску."""
+        """counts: keys of the form "<node_id>:<port>" from the run checkpoint."""
         grouped: dict[str, dict[str, int]] = {}
         for key, value in counts.items():
             node_id, _, port = key.rpartition(":")
@@ -1507,34 +1799,128 @@ class FlowScene(QGraphicsScene):
         item = self.node_items.get(node_id)
         if item is not None:
             item.set_task_states(states)
-        self._sync_running_timer()
+            self._sync_running_timer(item)
 
     def apply_task_states(self, task_states: dict[str, list[dict[str, Any]]]) -> None:
         for node_id, states in task_states.items():
             self.set_task_states(node_id, states)
 
     def set_active_edge(self, edge_id: str) -> None:
-        for identifier, item in self.edge_items.items():
-            item.set_active(identifier == edge_id)
+        edge = self.edge_items.get(edge_id) if edge_id else None
+        if edge is not self._active_edge:
+            if self._active_edge is not None:
+                self._active_edge.set_active(False)
+            self._active_edge = edge
+            if edge is not None:
+                edge.set_active(True)
         self._sync_running_timer()
 
-    def _sync_running_timer(self) -> None:
-        running = any(
-            item.status == "running" or item.has_active_task() or item.attention
-            for item in self.node_items.values()
-        ) or any(item.is_active for item in self.edge_items.values())
+    def set_reduced_motion(self, enabled: bool) -> None:
+        if self.reduced_motion == enabled:
+            return
+        self.reduced_motion = enabled
+        # In minimal mode, keep only the elapsed time display.
+        self._running_timer.setInterval(100 if enabled else 16)
+        self._refresh_motion_style()
+
+    def set_execution_paused(self, paused: bool) -> None:
+        # The checkpoint keeps the active task even after the engine stops.
+        if self.execution_paused != paused:
+            self.execution_paused = paused
+            self._refresh_motion_style()
+
+    def _refresh_motion_style(self) -> None:
+        for item in self._animated_nodes.values():
+            item.finish_motion()
+            item.set_shadow_enabled(item not in self._shadowed_items)
+            item.update()
+        if self._active_edge is not None:
+            self._active_edge.update()
+        self._refresh_frame_items()
+
+    def sync_view_motion(self) -> None:
+        visible = tuple(
+            view.mapToScene(view.viewport().rect()).boundingRect()
+            for view in self.views()
+            if view.isVisible() and not view.window().isMinimized()
+        )
+        # QStackedWidget sends Hide before the first Show. Until a viewport
+        # is known, allow the scene to render independently.
+        if (not visible and self._view_rects is None) or visible == self._view_rects:
+            return
+        self._view_rects = visible
+        self._refresh_frame_items()
+
+    def _refresh_frame_items(self) -> None:
+        self._frame_nodes = {
+            key: node
+            for key, node in self._animated_nodes.items()
+            if self._needs_frame(node)
+        }
+        self._sync_running_timer()
+
+    def _on_screen(self, item: QGraphicsItem) -> bool:
+        if self._view_rects is None:
+            return True
+        if not self._view_rects:
+            return False
+        bounds = item.sceneBoundingRect()
+        if len(self._view_rects) == 1:
+            return self._view_rects[0].intersects(bounds)
+        return any(rect.intersects(bounds) for rect in self._view_rects)
+
+    def _needs_frame(self, item: NodeItem) -> bool:
+        # An active node may still be finishing its turn. Attention needs a highlight.
+        if self.execution_paused and not item.attention and item.status != "running":
+            return False
+        if self.reduced_motion and (
+            item.running_started_at is None or item.model.kind == "tasks_manager"
+        ):
+            return False
+        return self._on_screen(item)
+
+    def _sync_running_timer(self, item: NodeItem | None = None) -> None:
+        # Check geometry when the state or viewport changes.
+        # Visit only visible animated nodes during a frame.
+        if item is not None:
+            key = item.model.id
+            if item.status == "running" or item.attention or item.has_active_task():
+                self._animated_nodes[key] = item
+                if self._needs_frame(item):
+                    self._frame_nodes[key] = item
+                else:
+                    self._frame_nodes.pop(key, None)
+            elif self._animated_nodes.pop(key, None) is not None:
+                self._frame_nodes.pop(key, None)
+                item.finish_motion()
+                item.set_shadow_enabled(item not in self._shadowed_items)
+        else:
+            edge = self._active_edge
+            self._frame_edge = (
+                edge
+                if edge is not None
+                and not self.reduced_motion
+                and not self.execution_paused
+                and self._on_screen(edge)
+                else None
+            )
+        running = self._frame_edge is not None or bool(self._frame_nodes)
         if running and not self._running_timer.isActive():
             self._running_timer.start()
         elif not running:
             self._running_timer.stop()
 
+    def _on_frame_timeout(self) -> None:
+        if self._view_rects is None and self.views():
+            self._running_timer.stop()
+            return
+        self._update_running_nodes()
+
     def _update_running_nodes(self) -> None:
-        for item in self.node_items.values():
-            if item.status == "running" or item.has_active_task() or item.attention:
-                item.update()
-        for item in self.edge_items.values():
-            if item.is_active:
-                item.update()
+        for item in self._frame_nodes.values():
+            item.advance_frame()
+        if self._frame_edge is not None:
+            self._frame_edge.update()
 
 
 class FlowView(QGraphicsView):
@@ -1544,13 +1930,30 @@ class FlowView(QGraphicsView):
         super().__init__(scene)
         self._panning = False
         self._pan_start = QPoint()
+        self._scaling = False
+        self._direct_zoom_until = 0.0
+        self._zoom = QVariantAnimation(self)
+        self._zoom.setDuration(DURATION["fast"])
+        self._zoom.setStartValue(0.0)
+        self._zoom.setEndValue(1.0)
+        self._zoom.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._zoom.valueChanged.connect(self._zoom_frame)
+        self._zoom.finished.connect(self._end_zoom_cache)
+        self._cached_nodes: list[str] = []
+        self._cache_scale = 1.0
+        self._warming_cache = False
+        self._zoom_settle = QTimer(self)
+        self._zoom_settle.setSingleShot(True)
+        self._zoom_settle.setInterval(100)
+        self._zoom_settle.timeout.connect(self._end_zoom_cache)
+        scene.workflow_replacing.connect(self.cancel_zoom)
         self.setRenderHints(
             QPainter.RenderHint.Antialiasing
             | QPainter.RenderHint.TextAntialiasing
             | QPainter.RenderHint.SmoothPixmapTransform
         )
         self.setViewportUpdateMode(
-            QGraphicsView.ViewportUpdateMode.BoundingRectViewportUpdate
+            QGraphicsView.ViewportUpdateMode.MinimalViewportUpdate
         )
         self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
@@ -1558,13 +1961,160 @@ class FlowView(QGraphicsView):
         self.setBackgroundBrush(QColor("#0B1220"))
         self.setFrameShape(QFrame.Shape.NoFrame)
 
-    def wheelEvent(self, event: Any) -> None:
-        factor = 1.15 if event.angleDelta().y() > 0 else 1 / 1.15
+    def _sync_view_motion(self) -> None:
+        scene = self.scene()
+        if isinstance(scene, FlowScene):
+            scene.sync_view_motion()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        self._sync_view_motion()
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        self.cancel_zoom()
+        super().hideEvent(event)
+        self._sync_view_motion()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        if self.isVisible():
+            self._sync_view_motion()
+
+    def scrollContentsBy(self, dx: int, dy: int) -> None:
+        super().scrollContentsBy(dx, dy)
+        if self.isVisible() and not self._scaling:
+            self._sync_view_motion()
+
+    def cancel_zoom(self) -> None:
+        self._zoom.stop()
+        self._end_zoom_cache()
+
+    def _begin_zoom_cache(self, scale: float) -> None:
+        # fitInView can show huge graphs at scales far outside the wheel
+        # zoom range. Avoid creating thousands of temporary caches for them.
+        if not 0.12 <= scale <= 2.8:
+            if self._cached_nodes:
+                self._end_zoom_cache()
+            return
+        if self._cached_nodes:
+            if 0.55 <= scale / self._cache_scale <= 1.4:
+                return
+            self._end_zoom_cache()
+        scene = self.scene()
+        if not isinstance(scene, FlowScene) or len(scene.views()) != 1:
+            return
+        self._cache_scale = min(2.0, max(0.15, scale * 1.15))
+        area = self.mapToScene(self.viewport().rect()).boundingRect()
+        dx, dy = area.width() * 0.25, area.height() * 0.25
+        for item in scene.items(
+            area.adjusted(-dx, -dy, dx, dy),
+            Qt.ItemSelectionMode.IntersectsItemBoundingRect,
+        ):
+            if not isinstance(item, NodeItem):
+                continue
+            # Qt caps the total cache. Skip unusually large cards individually.
+            if item.node_width * item.node_height * self._cache_scale**2 > 1_000_000:
+                continue
+            item.set_zoom_cache(self._cache_scale)
+            self._cached_nodes.append(item.model.id)
+        self._warming_cache = bool(self._cached_nodes)
+
+    def _end_zoom_cache(self) -> None:
+        self._zoom_settle.stop()
+        self._warming_cache = False
+        scene = self.scene()
+        if isinstance(scene, FlowScene):
+            for key in self._cached_nodes:
+                item = scene.node_items.get(key)
+                if item is not None:
+                    item.set_zoom_cache(None)
+        self._cached_nodes.clear()
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        delta = event.angleDelta().y() or event.pixelDelta().y()
+        if not delta:
+            event.ignore()
+            return
+        event.accept()
         current = self.transform().m11()
-        if 0.25 < current * factor < 2.5:
+        base = (
+            self._zoom_target
+            if self._zoom.state() == self._zoom.State.Running
+            else current
+        )
+        factor = 1.15 ** max(-8.0, min(8.0, delta / 120))
+        # Ease back into manual zoom limits if fitInView went beyond them.
+        target = (
+            max(base, min(2.5, base * factor))
+            if delta > 0
+            else min(base, max(0.25, base * factor))
+        )
+        if math.isclose(base, target):
+            return
+        self._zoom.stop()
+        self._zoom_settle.stop()
+        self._zoom_start = current
+        self._zoom_target = target
+        self._zoom_cursor = event.position().toPoint()
+        self._zoom_origin = self.mapToScene(self._zoom_cursor)
+        scene = self.scene()
+        precise = not event.pixelDelta().isNull() or abs(delta) < 120
+        immediate = (
+            not self.isVisible()
+            or (isinstance(scene, FlowScene) and scene.reduced_motion)
+            or time.monotonic() < self._direct_zoom_until
+        )
+        if precise or immediate:
+            if precise and self.isVisible():
+                self._begin_zoom_cache(target)
+            if self._cached_nodes:
+                self._zoom_settle.start()
+            self._zoom_frame(1.0)
+        else:
+            self._zoom.start()
+
+    def _zoom_frame(self, progress: float) -> None:
+        if (
+            self._zoom.state() == self._zoom.State.Running
+            and time.monotonic() < self._direct_zoom_until
+        ):
+            self.cancel_zoom()
+            progress = 1.0
+        scale = self._zoom_start + (self._zoom_target - self._zoom_start) * progress
+        factor = scale / self.transform().m11()
+        if math.isclose(factor, 1.0):
+            return
+        if progress < 1.0:
+            self._begin_zoom_cache(scale)
+        # Anchor zoom at the wheel event position even if the pointer later moves.
+        anchor = self.transformationAnchor()
+        self._scaling = True
+        try:
+            self.setTransformationAnchor(QGraphicsView.ViewportAnchor.NoAnchor)
             self.scale(factor, factor)
+            delta = self.mapFromScene(self._zoom_origin) - self._zoom_cursor
+            x, y = self.horizontalScrollBar(), self.verticalScrollBar()
+            x.setValue(x.value() + delta.x())
+            y.setValue(y.value() + delta.y())
+        finally:
+            self.setTransformationAnchor(anchor)
+            self._scaling = False
+        self._sync_view_motion()
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        # The first frame prepares the cache. Measure subsequent frames separately.
+        if self._warming_cache or self._zoom.state() != self._zoom.State.Running:
+            self._warming_cache = False
+            super().paintEvent(event)
+            return
+        start = time.perf_counter()
+        super().paintEvent(event)
+        # Skip intermediate frames of the current gesture for expensive graphs.
+        if time.perf_counter() - start > 0.016:
+            self._direct_zoom_until = time.monotonic() + 0.4
 
     def mousePressEvent(self, event: Any) -> None:
+        self.cancel_zoom()
         if event.button() == Qt.MouseButton.RightButton:
             self._panning = True
             self._pan_start = event.position().toPoint()

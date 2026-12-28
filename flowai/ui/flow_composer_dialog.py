@@ -32,52 +32,52 @@ from .log_panel import LogPanel
 from .motion import AnimatedDialog
 
 COMPOSER_INSTRUCTIONS = (
-    "Ти складаєш Flow для FlowAI через MCP-сервер «flowai». "
-    "Порядок роботи обов'язковий: "
-    "1) виклич list_guides і прочитай усі довідники — вони описують, як "
-    "працюють блоки і які зв'язки коректні; "
-    "2) виклич list_node_kinds, щоб знати точні поля конфігів; "
-    "3) виклич list_flows на вказаній папці готових Flow і прочитай один-два "
-    "готові Flow як еталон стилю формулювань, якщо вони є; "
-    "4) прочитай робочу папку користувача, щоб завдання посилались на "
-    "реальні шляхи й реальні файли; "
-    "вкладення користувача вважай основним контекстом: обов'язково переглянь "
-    "їх і додай абсолютні шляхи до attachments тих нод або завдань, яким "
-    "ці файли потрібні під час виконання; "
-    "5) збери Flow інструментами create_flow / add_node / set_node_config / "
-    "set_tasks / connect_nodes, виклич auto_layout, потім validate_flow і "
-    "виправ усі помилки; "
-    "6) лише після чистої валідації виклич save_flow за точним шляхом із запиту. "
-    "Завдання формулюй довгими й конкретними, як в еталонних Flow: що зробити, "
-    "з якими файлами, який результат вважається прийнятним."
+    "Build a Flow for FlowAI using the MCP server “flowai”. "
+    "Follow this sequence: "
+    "1) Call list_guides and read all guides to understand how "
+    "nodes work and which connections are valid. "
+    "2) Call list_node_kinds for the exact configuration fields. "
+    "3) Call list_flows on the specified folder of existing Flows. If available, "
+    "read one or two examples to match the style of their instructions. "
+    "4) Inspect the user's workspace so tasks refer to "
+    "real paths and files. "
+    "Treat the user's attachments as primary context. Inspect them "
+    "and add absolute paths to the attachments of nodes or tasks "
+    "that need those files during execution. "
+    "5) Build the Flow with create_flow / add_node / set_node_config / "
+    "set_tasks / connect_nodes. Call auto_layout, then validate_flow, and "
+    "fix all errors. "
+    "6) Only after successful validation, call save_flow with the exact requested path. "
+    "Use detailed, specific tasks like those in the reference Flows. Explain what to do, "
+    "which files to use and how to determine whether the result is acceptable."
 )
 
 EDITOR_INSTRUCTIONS = (
-    "Ти редагуєш конкретний відкритий Flow для FlowAI через MCP-сервер "
-    "«flowai». Порядок роботи обов'язковий: "
-    "1) виклич list_guides і повністю прочитай усі довідники; "
-    "2) виклич read_flow для точного шляху з запиту, щоб зрозуміти поточний "
-    "граф, а потім load_flow для цього самого шляху — не створюй новий Flow; "
-    "3) виклич list_node_kinds і за потреби describe_node_kind; "
-    "4) зміни лише те, про що просить користувач. Зберігай наявні ID, конфіги, "
-    "координати та control_points усіх частин, які не потребують перебудови; "
-    "5) використовуй set_flow_config, set_node_title, set_node_position, "
+    "Edit the specific open Flow in FlowAI using the MCP server "
+    "“flowai”. Follow this sequence: "
+    "1) Call list_guides and read every guide in full. "
+    "2) Call read_flow for the exact requested path to understand the existing "
+    "graph. Call load_flow on that same path. Do not create a new Flow. "
+    "3) Call list_node_kinds and describe_node_kind as needed. "
+    "4) Change only what the user requests. Preserve IDs, configuration, "
+    "coordinates and control_points for parts that do not need rebuilding. "
+    "5) Use set_flow_config, set_node_title, set_node_position, "
     "set_node_config, set_tasks, add_node, remove_node, connect_nodes, "
-    "remove_edge, set_edge_config і set_edge_control_points. Викликай auto_layout "
-    "лише якщо змінилася топологія або користувач попросив перерозкласти граф; "
-    "6) прочитай фінальну чернетку через read_draft, усунь перетини ліній за "
-    "правилами довідника, виклич validate_flow і виправ усі помилки; "
-    "7) лише після чистої валідації виклич save_flow за тим самим точним шляхом. "
-    "Не редагуй JSON напряму й не зберігай результат в інший файл."
+    "remove_edge, set_edge_config and set_edge_control_points. Call auto_layout "
+    "only if the topology changed or the user requested a new layout. "
+    "6) Check the final draft with read_draft. Resolve line crossings "
+    "as described in the guide, run validate_flow and fix every error. "
+    "7) Only after successful validation, call save_flow with the exact same path. "
+    "Do not edit JSON directly or save the result to a different file."
 )
 
 REASONING_EFFORTS = (
-    ("Без міркувань", "none"),
-    ("Низька", "low"),
-    ("Середня", "medium"),
-    ("Висока", "high"),
-    ("Дуже висока", "xhigh"),
-    ("Максимальна", "max"),
+    ("No reasoning", "none"),
+    ("Low", "low"),
+    ("Medium", "medium"),
+    ("High", "high"),
+    ("Very high", "xhigh"),
+    ("Maximum", "max"),
 )
 
 
@@ -121,22 +121,22 @@ class ComposerWorker(QObject):
             attachment_list = (
                 "\n".join(f"- {path}" for path in self.attachments)
                 if self.attachments
-                else "Немає"
+                else "None"
             )
             with CodexAdapter() as codex:
                 self._codex = codex
                 codex.run_agent(
                     prompt=(
-                        f"# Запит користувача\n{self.prompt}\n\n"
-                        f"# Робоча папка\n{self.workspace}\n\n"
-                        f"# Папка готових Flow\n{PROJECT_ROOT}\n\n"
-                        f"# Вкладення користувача\n{attachment_list}\n\n"
-                        f"# Обов'язковий шлях результату\n{self.target}\n\n"
+                        f"# User request\n{self.prompt}\n\n"
+                        f"# Workspace\n{self.workspace}\n\n"
+                        f"# Existing Flows folder\n{PROJECT_ROOT}\n\n"
+                        f"# User attachments\n{attachment_list}\n\n"
+                        f"# Required output path\n{self.target}\n\n"
                         + (
-                            "Завантаж, зміни, перевір і збережи саме цей Flow "
-                            "за тим самим шляхом."
+                            "Load, edit, validate and save this specific Flow "
+                            "at the same path."
                             if self.edit_existing
-                            else "Створи, перевір і збережи Flow саме за цим шляхом."
+                            else "Create, validate and save the Flow at this exact path."
                         )
                     ),
                     developer_instructions=(
@@ -155,20 +155,20 @@ class ComposerWorker(QObject):
             self._codex = None
             if not self.target.is_file():
                 raise FileNotFoundError(
-                    f"Агент не зберіг Flow за очікуваним шляхом: {self.target}"
+                    f"The agent did not save the Flow to the expected path: {self.target}"
                 )
             if (
                 original_contents is not None
                 and self.target.read_bytes() == original_contents
             ):
                 raise ValueError(
-                    "AI завершив роботу, але не змінив вибраний Flow. "
-                    "Уточніть запит і спробуйте ще раз."
+                    "The AI finished without changing the selected Flow. "
+                    "Clarify your request and try again."
                 )
             workflow = load_workflow(self.target)
             errors = workflow.validate()
             if errors:
-                raise ValueError("Створений Flow не валідний:\n" + "\n".join(errors))
+                raise ValueError("The generated Flow is invalid:\n" + "\n".join(errors))
             self.completed.emit(str(self.target))
         except Exception as exc:  # noqa: BLE001 - worker/UI boundary
             self._codex = None
@@ -181,16 +181,16 @@ class NewFlowChoiceDialog(AnimatedDialog):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.choice = ""
-        self.setWindowTitle("Новий Flow")
+        self.setWindowTitle("New Flow")
         self.setMinimumWidth(520)
         layout = QVBoxLayout(self)
-        heading = QLabel("З чого почати?")
+        heading = QLabel("How would you like to start??")
         heading.setObjectName("sectionTitle")
         layout.addWidget(heading)
         options = (
-            ("Порожній", "blank", "plus", "secondary"),
-            ("Готова схема", "starter", "chart", "secondary"),
-            ("Скласти з AI", "ai", "sparkles", "primary"),
+            ("Blank", "blank", "plus", "secondary"),
+            ("Starter Flow", "starter", "chart", "secondary"),
+            ("Build with AI", "ai", "sparkles", "primary"),
         )
         for title, value, icon_name, variant in options:
             button = AnimatedButton(title, variant, icon_name)
@@ -199,7 +199,7 @@ class NewFlowChoiceDialog(AnimatedDialog):
                 lambda _checked=False, selected=value: self._choose(selected)
             )
             layout.addWidget(button)
-        cancel = AnimatedButton("Скасувати", "ghost")
+        cancel = AnimatedButton("Cancel", "ghost")
         cancel.clicked.connect(self.reject)
         layout.addWidget(cancel)
 
@@ -225,7 +225,7 @@ class FlowComposerDialog(AnimatedDialog):
         self._thread: QThread | None = None
         self._worker: ComposerWorker | None = None
         self.setWindowTitle(
-            "Edit Flow — AI" if self.edit_mode else "Скласти Flow за допомогою AI"
+            "Edit Flow — AI" if self.edit_mode else "Build a Flow with AI"
         )
         self.setMinimumSize(860, 720)
         root = QVBoxLayout(self)
@@ -233,12 +233,12 @@ class FlowComposerDialog(AnimatedDialog):
         form = QFormLayout()
         self.prompt = QPlainTextEdit()
         self.prompt.setPlaceholderText(
-            "Опишіть, що саме потрібно змінити у вибраному Flow"
+            "Describe the changes you want to make to the selected Flow"
             if self.edit_mode
-            else "Опишіть, для чого потрібен Flow, які файли він читає і що створює"
+            else "Describe the purpose of the Flow, which files it reads and what it creates"
         )
         self.prompt.setMinimumHeight(150)
-        form.addRow("Запит", self.prompt)
+        form.addRow("Request", self.prompt)
 
         self.attachments = AttachmentListWidget()
         self.attachments.setMaximumHeight(190)
@@ -247,10 +247,10 @@ class FlowComposerDialog(AnimatedDialog):
         attachment_layout.setContentsMargins(0, 0, 0, 0)
         attachment_buttons = QHBoxLayout()
         self.add_attachments_button = AnimatedButton(
-            "Додати файли…", "secondary", "plus"
+            "Add files…", "secondary", "plus"
         )
         self.remove_attachments_button = AnimatedButton(
-            "Прибрати", "ghost", "trash"
+            "Remove", "ghost", "trash"
         )
         self.add_attachments_button.clicked.connect(self._choose_attachments)
         self.remove_attachments_button.clicked.connect(
@@ -261,23 +261,23 @@ class FlowComposerDialog(AnimatedDialog):
         attachment_buttons.addStretch()
         attachment_layout.addWidget(self.attachments)
         attachment_layout.addLayout(attachment_buttons)
-        form.addRow("Файли і картинки", attachment_box)
+        form.addRow("Files and images", attachment_box)
 
         self.model = QComboBox()
         self.model.addItems(available_models())
-        form.addRow("Модель", self.model)
+        form.addRow("Model", self.model)
         self.reasoning = QComboBox()
         for label, value in REASONING_EFFORTS:
             self.reasoning.addItem(label, value)
         self.reasoning.setCurrentIndex(self.reasoning.findData("medium"))
         self.reasoning.setToolTip(
-            "Вища сила дає агенту більше часу на аналіз, але Flow складається довше"
+            "Higher effort gives the agent more time to reason and increases composition time"
         )
         form.addRow(
-            "Складність моделі" if self.edit_mode else "Сила міркування",
+            "Reasoning effort",
             self.reasoning,
         )
-        self.grill = QCheckBox("Спершу уточнити запит через GrillMe")
+        self.grill = QCheckBox("Clarify the request with GrillMe first")
         self.grill.setChecked(not self.edit_mode)
         form.addRow(self.grill)
 
@@ -285,22 +285,22 @@ class FlowComposerDialog(AnimatedDialog):
         workspace_layout = QHBoxLayout(workspace_box)
         workspace_layout.setContentsMargins(0, 0, 0, 0)
         self.workspace = QLineEdit(str(initial_workspace or Path.cwd()))
-        browse = AnimatedButton("Огляд…", "secondary", "folder")
+        browse = AnimatedButton("Browse…", "secondary", "folder")
         browse.clicked.connect(self._choose_workspace)
         workspace_layout.addWidget(self.workspace, 1)
         workspace_layout.addWidget(browse)
-        form.addRow("Робоча папка", workspace_box)
+        form.addRow("Workspace", workspace_box)
         root.addLayout(form)
 
         self.log = LogPanel()
         root.addWidget(self.log, 1)
         controls = QHBoxLayout()
         self.compose_button = AnimatedButton(
-            "Змінити Flow" if self.edit_mode else "Скласти",
+            "Edit Flow" if self.edit_mode else "Build",
             "primary",
             "sparkles",
         )
-        cancel = AnimatedButton("Скасувати", "ghost")
+        cancel = AnimatedButton("Cancel", "ghost")
         self.compose_button.clicked.connect(self._compose)
         cancel.clicked.connect(self.reject)
         controls.addWidget(self.compose_button)
@@ -310,7 +310,7 @@ class FlowComposerDialog(AnimatedDialog):
 
     def _choose_workspace(self) -> None:
         selected = QFileDialog.getExistingDirectory(
-            self, "Робоча папка", self.workspace.text() or str(Path.cwd())
+            self, "Workspace", self.workspace.text() or str(Path.cwd())
         )
         if selected:
             self.workspace.setText(selected)
@@ -318,9 +318,9 @@ class FlowComposerDialog(AnimatedDialog):
     def _choose_attachments(self) -> None:
         paths, _selected_filter = QFileDialog.getOpenFileNames(
             self,
-            "Прикріпити файли і картинки",
+            "Attach files and images",
             self.workspace.text() or str(Path.cwd()),
-            "Усі файли (*);;Картинки "
+            "All files (*);;Images "
             "(*.png *.jpg *.jpeg *.webp *.gif *.bmp *.tif *.tiff)",
         )
         self.attachments.add_paths([str(Path(path).resolve()) for path in paths])
@@ -333,9 +333,9 @@ class FlowComposerDialog(AnimatedDialog):
         entry.config["attachments"] = self.attachments.paths()
         workflow = Workflow(
             name=(
-                "Запит на редагування Flow"
+                "Request to edit a Flow"
                 if self.edit_mode
-                else "Запит на новий Flow"
+                else "Request for a new Flow"
             ),
             nodes=[entry],
         )
@@ -352,7 +352,7 @@ class FlowComposerDialog(AnimatedDialog):
         outcome: GrillOutcome = dialog.outcome
         clarified = outcome.rewritten_entry or prompt
         if outcome.summary:
-            clarified += f"\n\nДомовленості GrillMe:\n{outcome.summary}"
+            clarified += f"\n\nGrillMe decisions:\n{outcome.summary}"
         if dialog.decision == "edit":
             self.prompt.setPlainText(clarified)
             self.prompt.setFocus()
@@ -379,12 +379,12 @@ class FlowComposerDialog(AnimatedDialog):
             return
         prompt = self.prompt.toPlainText().strip()
         if not prompt:
-            QMessageBox.warning(self, "Немає запиту", "Опишіть потрібний Flow.")
+            QMessageBox.warning(self, "Missing request", "Describe the Flow you want.")
             return
         workspace = Path(self.workspace.text().strip() or Path.cwd()).expanduser()
         if not workspace.is_dir():
             QMessageBox.warning(
-                self, "Папку не знайдено", f"Робочої папки не існує:\n{workspace}"
+                self, "Folder not found", f"Workspace does not exist:\n{workspace}"
             )
             return
         attachments = [
@@ -394,8 +394,8 @@ class FlowComposerDialog(AnimatedDialog):
         if missing:
             QMessageBox.warning(
                 self,
-                "Вкладення не знайдено",
-                "Ці вкладення більше не існують:\n"
+                "Attachment not found",
+                "These attachments no longer exist:\n"
                 + "\n".join(str(path) for path in missing),
             )
             return
@@ -404,7 +404,7 @@ class FlowComposerDialog(AnimatedDialog):
             return
 
         self.compose_button.setEnabled(False)
-        self.log.set_activity("Підготовка агента-складача…", "")
+        self.log.set_activity("Preparing the Flow authoring agent…", "")
         target = self._target_path(workspace.resolve())
         thread = QThread(self)
         worker = ComposerWorker(
@@ -455,7 +455,7 @@ class FlowComposerDialog(AnimatedDialog):
     @Slot(str)
     def _failed(self, message: str) -> None:
         self.log.set_activity("", "")
-        QMessageBox.critical(self, "Не вдалося скласти Flow", message)
+        QMessageBox.critical(self, "Could not build the Flow", message)
 
     @Slot()
     def _thread_finished(self) -> None:

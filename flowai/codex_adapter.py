@@ -12,24 +12,26 @@ from dataclasses import dataclass, field
 from itertools import count
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Self
+from typing import Any
+
+from typing_extensions import Self
 
 from .codex_process import create_codex
 from .process_guard import ProcessTreeGuard, guard_subprocess_tree
 
 IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"})
 
-# Максимальна довжина одного нормалізованого кроку в протоколі роботи.
+# Maximum length of a normalized step in the activity log.
 STEP_DETAIL_LIMIT = 4000
-# Довге значення в detail — це майже завжди корисне навантаження (base64
-# згенерованого зображення, дамп файлу), а не інформація для аналізу. Воно
-# лягає в чекпоінт і в промпт калібрації, де з'їдає ліміт транспорту.
+# Long detail values usually contain raw payloads such as base64 image
+# data or file dumps. They rarely help with analysis and can push
+# checkpoints and calibration prompts over the transport limit.
 DETAIL_VALUE_LIMIT = 4000
-# Заголовок переліку матеріалів, які вже лежать у треді з попереднього ходу.
+# Heading for items already sent to the thread on a previous turn.
 CARRIED_HEADER = (
-    "# Уже в цьому треді\n"
-    "Ці матеріали надіслані раніше в цьому ж треді й не дублюються. "
-    "Якщо вони потрібні знову — перечитай їх із диска за шляхом:"
+    "# Already in this thread\n"
+    "These items were sent earlier in this thread and are omitted here. "
+    "If you need them again, read them from disk at the following paths:"
 )
 LOGGER = logging.getLogger(__name__)
 
@@ -39,7 +41,7 @@ class CodexUnavailable(RuntimeError):
 
 
 class TurnInterrupted(RuntimeError):
-    """Хід агента обірвано — результат неповний і не є успіхом."""
+    """An interrupted turn has an incomplete result and must not count as a success."""
 
     def __init__(self, message: str, *, reset_thread: bool = False) -> None:
         super().__init__(message)
@@ -71,19 +73,19 @@ def codex_subprocess_environment() -> dict[str, str]:
 
 @dataclass(slots=True)
 class AgentRun:
-    """Результат одного ходу агента разом із його реальними кроками."""
+    """Result of a single agent turn with the steps it actually took."""
 
     text: str
     items: list[dict[str, Any]] = field(default_factory=list)
     thread_id: str = ""
     usage: dict[str, int] = field(default_factory=dict)
     context_window: int = 0
-    # Відбитки всього, що після цього ходу лежить у треді.
+    # Fingerprints of all items in the thread after this turn.
     delivered_inputs: dict[str, str] = field(default_factory=dict)
 
 
-# У тестовому режимі сюди пишеться кожен виклик — так тести перевіряють,
-# що друга ітерація циклу продовжила той самий тред.
+# In test mode, record every call so tests can verify that a second
+# loop iteration resumed the same thread.
 FAKE_CALLS: list[dict[str, Any]] = []
 FAKE_RESPONDER: Callable[[dict[str, Any]], str] | None = None
 _FAKE_THREADS = count(1)
@@ -106,16 +108,17 @@ def _summarize_item(payload: Any, data: dict[str, Any]) -> str:
 
 
 def shorten_payloads(value: Any) -> Any:
-    """Обрізати довгі значення, лишивши структуру недоторканою.
+    """Truncate long values while preserving their structure.
 
-    Шляхи, команди й статуси короткі, тож фільтр їх не зачіпає; під ніж
-    потрапляє саме те, заради чого його додано — base64 зображень.
+    Short paths, commands, and statuses pass through unchanged. The
+    main target is base64 image data.
     """
     if isinstance(value, str):
         if len(value) <= DETAIL_VALUE_LIMIT:
             return value
         omitted = len(value) - DETAIL_VALUE_LIMIT
-        return value[:DETAIL_VALUE_LIMIT] + f"… [скорочено {omitted} символів]"
+        unit = "character" if omitted == 1 else "characters"
+        return value[:DETAIL_VALUE_LIMIT] + f"… [{omitted} {unit} omitted]"
     if isinstance(value, dict):
         return {key: shorten_payloads(item) for key, item in value.items()}
     if isinstance(value, list):
@@ -124,7 +127,7 @@ def shorten_payloads(value: Any) -> Any:
 
 
 def normalize_items(items: Any) -> list[dict[str, Any]]:
-    """Звести ThreadItem-и SDK до простих дикт для журналу і MD-протоколу."""
+    """Convert SDK ThreadItems to plain dictionaries for the log and Markdown report."""
     normalized: list[dict[str, Any]] = []
     for item in items or []:
         payload = getattr(item, "root", item)
@@ -169,7 +172,7 @@ def paths_from_item(data: dict[str, Any]) -> list[str]:
 
 
 def _file_mark(path: Path) -> str:
-    """Відбиток файла: розмір і час зміни ловлять перезаписаний артефакт."""
+    """Use file size and modification time to detect replaced artifacts."""
     try:
         stat = path.stat()
     except OSError:
@@ -180,10 +183,10 @@ def _file_mark(path: Path) -> str:
 def input_fingerprints(
     attachments: list[Path], skills: list[dict[str, str]] | None = None
 ) -> dict[str, str]:
-    """Ключ → відбиток для всього, що цей хід поклав би в тред.
+    """Map each item this turn would add to the thread to its fingerprint.
 
-    Тільки зображення й скіли справді осідають у контексті: решта вкладень
-    згадується в промпті шляхом, тому відбитка не потребує.
+    Only images and skills are embedded in context. The prompt references
+    other attachments by path, so they need no fingerprint.
     """
     marks: dict[str, str] = {}
     for skill in skills or []:
@@ -224,7 +227,7 @@ USAGE_FIELDS = (
 
 
 def usage_from_turn(result: Any) -> tuple[dict[str, int], int]:
-    """Витягти токени останнього ходу та розмір контекстного вікна."""
+    """Extract last-turn token usage and the context window size."""
     usage = getattr(result, "usage", None)
     if usage is None:
         return {}, 0
@@ -246,17 +249,17 @@ def usage_from_turn(result: Any) -> tuple[dict[str, int], int]:
 def agent_run_from_turn(
     result: Any, thread_id: str, delivered: dict[str, str] | None = None
 ) -> AgentRun:
-    """Звести TurnResult до AgentRun, не дозволяючи перерваному ходу пройти далі."""
+    """Convert TurnResult to AgentRun and reject interrupted turns."""
     status = getattr(result, "status", None)
     status_value = str(getattr(status, "value", status) or "")
     if status_value == "interrupted":
         raise TurnInterrupted(
-            "Хід агента перервано до завершення — результат неповний"
+            "The agent turn was interrupted before completion. The result is incomplete."
         )
     if status_value == "failed":
         error = getattr(result, "error", None)
         message = str(
-            getattr(error, "message", "") or "Хід агента завершився помилкою"
+            getattr(error, "message", "") or "The agent turn failed"
         )
         raise CodexUnavailable(message)
     values, window = usage_from_turn(result)
@@ -288,7 +291,7 @@ class CodexAdapter:
             import openai_codex
         except ImportError as exc:
             raise CodexUnavailable(
-                "Не встановлено openai-codex. Запустіть install.ps1 або "
+                "openai-codex is missing. Run install.ps1 or "
                 "pip install openai-codex."
             ) from exc
         self._module = openai_codex
@@ -298,7 +301,7 @@ class CodexAdapter:
     def _start_client(self) -> None:
         """Start a fresh app-server and attach its complete process tree."""
         if self._module is None:
-            raise CodexUnavailable("Модуль Codex SDK не завантажено")
+            raise CodexUnavailable("Codex SDK module has not been loaded")
         config_type = getattr(self._module, "CodexConfig", None)
         config = (
             config_type(env=codex_subprocess_environment())
@@ -310,10 +313,10 @@ class CodexAdapter:
             codex_module=self._module,
         )
         self._client.__enter__()
-        # Низькорівневий клієнт уміє довільні JSON-RPC методи skills/*.
+        # The low-level client accepts arbitrary JSON-RPC methods under skills/*.
         self._client_handle = getattr(self._client, "_client", None)
-        # App-server лишає по node_repl.exe на кожен хід і не прибирає їх;
-        # job-об'єкт знімає це дерево навіть при аварійному вбивстві FlowAI.
+        # The app server leaves one node_repl.exe process behind per turn.
+        # A job object cleans up the process tree even if FlowAI is terminated.
         self._tree_guard = guard_subprocess_tree(
             getattr(self._client_handle, "_proc", None)
         )
@@ -345,7 +348,7 @@ class CodexAdapter:
         except Exception as exc:
             self._close_client_safely()
             raise CodexUnavailable(
-                "Codex-процес аварійно завершився, а автоматичний перезапуск не вдався"
+                "The Codex process crashed and could not restart automatically"
             ) from exc
 
     def _is_transport_error(self, exc: BaseException) -> bool:
@@ -379,7 +382,7 @@ class CodexAdapter:
         return True
 
     def list_skills(self, cwd: Path | None = None) -> list[dict[str, Any]]:
-        """Повернути каталог скілів очима самого Codex."""
+        """Return the skill catalog as seen by Codex."""
         handle = self._client_handle
         if handle is None or not hasattr(handle, "request"):
             return []
@@ -388,8 +391,8 @@ class CodexAdapter:
             params["cwds"] = [str(cwd)]
         try:
             payload = handle.request("skills/list", params)
-        except Exception:  # noqa: BLE001 - старий SDK не має цього методу
-            LOGGER.info("SDK не підтримує skills/list — читаємо диск")
+        except Exception:  # noqa: BLE001 - older SDK versions do not have this method
+            LOGGER.info("SDK does not support skills/list. Reading skills from disk.")
             return []
         records: list[dict[str, Any]] = []
         entries = payload.get("data") if isinstance(payload, dict) else None
@@ -402,14 +405,14 @@ class CodexAdapter:
         return records
 
     def set_skill_enabled(self, name: str, enabled: bool) -> bool:
-        """Увімкнути або вимкнути скіл штатним механізмом Codex."""
+        """Enable or disable a skill using the built-in Codex mechanism."""
         handle = self._client_handle
         if handle is None or not hasattr(handle, "request"):
             return False
         try:
             handle.request("skills/config/write", {"name": name, "enabled": enabled})
         except Exception:
-            LOGGER.exception("Не вдалося змінити стан скіла %s", name)
+            LOGGER.exception("Could not change the enabled state of skill %s", name)
             return False
         return True
 
@@ -420,11 +423,11 @@ class CodexAdapter:
         skills: list[dict[str, str]] | None = None,
         delivered: dict[str, str] | None = None,
     ) -> Any:
-        """Зібрати мультимодальний вхід, починаючи із закріплених скілів.
+        """Build multimodal input starting with pinned skills.
 
-        `delivered` — відбитки того, що вже лежить у цьому ж треді. Такий
-        матеріал не надсилається вдруге: compaction закріплює user-повідомлення,
-        тож кожна зайва копія залишається в контексті до кінця треду.
+        `delivered` — fingerprints of items already present in this thread.
+        Avoid resending them. Compaction retains user messages, so
+        each redundant copy stays in context for the rest of the thread.
         """
         text_input = getattr(self._module, "TextInput", None)
         image_input = getattr(self._module, "LocalImageInput", None)
@@ -444,7 +447,7 @@ class CodexAdapter:
                     continue
                 key = f"skill:{name}"
                 if known.get(key) == marks.get(key):
-                    carried.append(f"- скіл {name} — {path}")
+                    carried.append(f"- skill {name} — {path}")
                 else:
                     fresh_skills.append((name, path))
 
@@ -455,7 +458,7 @@ class CodexAdapter:
                     continue
                 key = f"file:{path}"
                 if known.get(key) == marks.get(key):
-                    carried.append(f"- файл {path}")
+                    carried.append(f"- file {path}")
                 else:
                     fresh_images.append(path)
 
@@ -506,7 +509,7 @@ class CodexAdapter:
                 on_activity=on_activity,
             )
         if self._client is None or self._module is None:
-            raise CodexUnavailable("Codex SDK не запущено")
+            raise CodexUnavailable("Codex SDK has not started")
 
         sandbox_map = {
             "read-only": self._module.Sandbox.read_only,
@@ -526,10 +529,10 @@ class CodexAdapter:
         if resuming:
             starter = self._client.thread_resume
         parameters = inspect.signature(starter).parameters
-        # Sandbox задає лише базову політику. Без approval_mode SDK бере
-        # auto_review: агент, який упреться в read-only, попросить ескалацію,
-        # і її схвалить автоматичний рецензент — без людини й без відома
-        # FlowAI. Тоді «read-only» у конфізі ноди означає побажання, а не межу.
+        # Sandbox sets only the base policy. Without approval_mode the SDK
+        # uses auto_review. An agent that hits a read-only restriction could
+        # request and receive automatic approval without user input or a
+        # signal to FlowAI. Keep the node's read-only boundary enforceable.
         if "approval_mode" in parameters and hasattr(self._module, "ApprovalMode"):
             approval = self._module.ApprovalMode
             kwargs["approval_mode"] = (
@@ -555,8 +558,8 @@ class CodexAdapter:
             kwargs["reasoning_effort"] = reasoning_effort
 
         try:
-            # Пропускати вже надіслане можна лише тоді, коли тред справді
-            # відновлено: у новому треді нічого з попередніх ходів немає.
+            # Skip previously sent items only after a successful resume.
+            # A fresh thread has no material from earlier turns.
             carried: dict[str, str] = {}
             if resuming:
                 try:
@@ -587,8 +590,8 @@ class CodexAdapter:
                 # Compatibility fallback for an older SDK. It cannot be interrupted
                 # mid-turn, but the runner still stops before the next node.
                 result = thread.run(run_input)
-            # Після ходу в треді лежить усе поточне: і щойно надіслане, і те,
-            # що ми свідомо не повторювали.
+            # After the turn, the thread contains both the items just sent and
+            # the items we deliberately skipped because they were already present.
             return agent_run_from_turn(
                 result,
                 str(getattr(thread, "id", "") or ""),
@@ -600,7 +603,7 @@ class CodexAdapter:
             LOGGER.warning("Codex transport closed; restarting app-server")
             self._restart_client()
             raise TurnInterrupted(
-                "Codex-процес аварійно завершився; його перезапущено, хід буде повторено",
+                "The Codex process crashed and restarted. Retrying the turn.",
                 reset_thread=True,
             ) from exc
 
@@ -659,7 +662,7 @@ class CodexAdapter:
             except Exception:
                 LOGGER.warning("Could not close a Codex turn stream", exc_info=True)
         if completed is None:
-            raise CodexUnavailable("Хід завершився без події turn/completed")
+            raise CodexUnavailable("The turn ended without a turn/completed event")
         turn_data = completed.turn
         return TurnResult(
             id=turn_data.id,
@@ -689,8 +692,8 @@ class CodexAdapter:
         thread_id = resume_thread_id or f"fake-thread-{next(_FAKE_THREADS)}"
         marks = input_fingerprints(attachments, skills)
         carried = dict(delivered_inputs) if resume_thread_id else {}
-        # Той самий відбір, що й у справжньому ході: тести мають бачити те,
-        # що агент отримає насправді.
+        # Use the same selection as a real turn so tests see exactly
+        # what the agent would receive.
         sent_files = [
             path
             for path in attachments
@@ -718,7 +721,7 @@ class CodexAdapter:
             on_activity(
                 {
                     "kind": "fake",
-                    "summary": "Тестовий крок",
+                    "summary": "Test step",
                     "paths": [],
                     "phase": "completed",
                 }
@@ -726,11 +729,11 @@ class CodexAdapter:
         text = (
             FAKE_RESPONDER(call)
             if FAKE_RESPONDER is not None
-            else f"[Тестовий Codex: {model}]\n{prompt}"
+            else f"[Test Codex: {model}]\n{prompt}"
         )
         return AgentRun(
             text=text,
-            items=[{"kind": "fake", "summary": "Тестовий крок", "detail": {}}],
+            items=[{"kind": "fake", "summary": "Test step", "detail": {}}],
             thread_id=thread_id,
             usage={
                 "input_tokens": len(prompt),
@@ -759,7 +762,7 @@ def codex_command() -> str | None:
 def login_status() -> tuple[bool, str]:
     command = codex_command()
     if not command:
-        return False, "Команду codex не знайдено"
+        return False, "The codex command was not found"
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     try:
         completed = subprocess.run(
@@ -773,4 +776,4 @@ def login_status() -> tuple[bool, str]:
     except (OSError, subprocess.TimeoutExpired) as exc:
         return False, str(exc)
     message = (completed.stdout or completed.stderr).strip()
-    return completed.returncode == 0, message or "Статус недоступний"
+    return completed.returncode == 0, message or "Status unavailable"

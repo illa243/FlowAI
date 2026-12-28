@@ -13,6 +13,7 @@ dependencies = [
   "PySide6>=6.9,<7",
   "openai-codex>=0.147,<0.148",
   "send2trash>=1.8",
+  "typing-extensions>=4.5",
   "winrt-Windows.UI.Notifications>=3.0; sys_platform == 'win32'",
   "winrt-Windows.Data.Xml.Dom>=3.0; sys_platform == 'win32'",
 ]

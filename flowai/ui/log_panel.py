@@ -5,30 +5,34 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt, QTimer, QUrl
+from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import (
+    QColor,
+    QHideEvent,
     QImage,
+    QShowEvent,
     QTextBlockFormat,
     QTextCharFormat,
     QTextCursor,
     QTextDocument,
 )
 from PySide6.QtWidgets import (
-    QGraphicsOpacityEffect,
+    QHBoxLayout,
     QLabel,
     QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
 
-from .design import COLORS, DURATION, SPACE
+from .design import COLORS, SPACE
+from .motion import SPINNER_INTERVAL_MS, SpinnerIcon, reduced_motion
 from .paths import IMAGE_SUFFIXES, open_file, path_menu
 
 FILE_SCHEME = "flowai-file"
 THUMBNAIL_HEIGHT = 120
 ACTIVITY_INTERVAL_MS = 100
 THUMBNAIL_CACHE_LIMIT = 64
-# За скільки пікселів від кінця журнал ще вважається «причепленим до хвоста».
+# Distance from the end, in pixels, for the log to stay “pinned to the bottom”.
 TAIL_SLACK_PX = 4
 
 
@@ -39,7 +43,7 @@ def _path_url(raw_path: str) -> QUrl:
 
 
 def load_thumbnail(path: Path) -> QImage | None:
-    """Прочитати й зменшити прев'ю; найдорожча частина перемальовування."""
+    """Read and scale down a preview, the most expensive part of repainting."""
     image = QImage(str(path))
     if image.isNull():
         return None
@@ -83,17 +87,17 @@ class LogView(QTextBrowser):
         return bar.value() >= bar.maximum() - TAIL_SLACK_PX
 
     def scroll_to_tail(self) -> None:
-        """Стати рівно на кінець документа.
+        """Scroll to the very end of the document.
 
-        ensureCursorVisible() зупиняється, щойно рядок з курсором вліз у вікно,
-        і лишає під ним поля абзацу та документа — саме через це останнє прев'ю
-        обрізалося знизу.
+        ensureCursorVisible() stops once the cursor line fits inside the viewport.
+        That leaves paragraph and document margins below it and used to
+        clip the last preview at the bottom.
         """
         bar = self.verticalScrollBar()
         bar.setValue(bar.maximum())
 
     def _scrolled(self, _value: int) -> None:
-        """Прокрутка руками відчіплює журнал; повернення вниз чіпляє назад."""
+        """Manual scrolling unpins the log. Scrolling to the bottom pins it again."""
         self._follow_tail = self.at_tail()
 
     def follow_tail(self) -> None:
@@ -101,15 +105,15 @@ class LogView(QTextBrowser):
         self.scroll_to_tail()
 
     def append_html(self, markup: str) -> None:
-        """Дописати цілу пачку розмітки одним редагуванням документа."""
-        # Рішення читаємо до правки: вставка сама зсуває смугу прокрутки, коли
-        # maximumBlockCount зрізає початок журналу.
+        """Append a whole batch of markup in a single document edit."""
+        # Check scroll position before inserting. Adding content moves the
+        # scroll bar when maximumBlockCount trims the start of the log.
         following = self._follow_tail
         cursor = self.textCursor()
         cursor.movePosition(QTextCursor.MoveOperation.End)
         if not self.document().isEmpty():
-            # insertHtml вливає перший блок фрагмента в поточний рядок, тож без
-            # явного розриву перший запис пачки приклеївся б до попереднього.
+            # insertHtml merges the first block into the current line. Insert
+            # a break so the batch does not run into the previous entry.
             cursor.insertBlock(QTextBlockFormat(), QTextCharFormat())
         cursor.insertHtml(markup)
         if following:
@@ -117,8 +121,8 @@ class LogView(QTextBrowser):
         self._follow_tail = following
 
     def resizeEvent(self, event: Any) -> None:
-        # Поява рядка активності чи зміна розміру дока крадуть у вікна висоту:
-        # без цього хвіст журналу лишився б під нижньою межею.
+        # Showing the activity row or resizing the dock reduces viewport height.
+        # Keep the end of the log above the lower edge.
         super().resizeEvent(event)
         if self._follow_tail:
             self.scroll_to_tail()
@@ -152,27 +156,60 @@ class LogPanel(QWidget):
         self.activity_label.hide()
         layout.addWidget(self.activity_label)
 
-        self._effect = QGraphicsOpacityEffect(self.activity_label)
-        self.activity_label.setGraphicsEffect(self._effect)
-        self._breath = QPropertyAnimation(self._effect, b"opacity", self)
-        self._breath.setDuration(DURATION["slow"] * 4)
-        self._breath.setStartValue(0.55)
-        self._breath.setKeyValueAt(0.5, 1.0)
-        self._breath.setEndValue(0.55)
-        self._breath.setEasingCurve(QEasingCurve.Type.InOutSine)
-        self._breath.setLoopCount(-1)
+        self.activity_label.setIndent(22)
+        self.activity_label.setMinimumHeight(18 + 2 * SPACE["sm"] + 2)
+        self._activity_icon = SpinnerIcon(self.activity_label)
+        self._activity_icon.setObjectName("activitySpinner")
+        self._activity_icon.setFixedSize(18, 18)
+        self._activity_icon.setProperty("state", "running")
+        icon_layout = QHBoxLayout(self.activity_label)
+        icon_layout.setContentsMargins(0, 0, 0, 0)
+        icon_layout.addWidget(self._activity_icon, 0, Qt.AlignmentFlag.AlignLeft)
+        self._spinner_timer = QTimer(self)
+        self._spinner_timer.setInterval(SPINNER_INTERVAL_MS)
+        self._spinner_timer.timeout.connect(self._activity_icon.update)
 
         self._pending_entries: list[dict[str, Any]] = []
         self._thumbnails: OrderedDict[tuple[str, int, int], QImage] = OrderedDict()
         self._pending_activity: tuple[str, str] | None = None
         self._activity_timer = QTimer(self)
+        self._activity_timer.setSingleShot(True)
         self._activity_timer.setInterval(ACTIVITY_INTERVAL_MS)
         self._activity_timer.timeout.connect(self.flush_log)
         self._activity_timer.timeout.connect(self.flush_activity)
-        self._activity_timer.start()
+
+    def sync_motion(self) -> None:
+        animate = (
+            self.isVisible()
+            and not self.activity_label.isHidden()
+            and not self.window().isMinimized()
+            and not reduced_motion(self)
+        )
+        if animate != self._activity_icon.animated:
+            self._activity_icon.animated = animate
+            self._activity_icon.update()
+        if animate and not self._spinner_timer.isActive():
+            self._spinner_timer.start()
+        elif not animate:
+            self._spinner_timer.stop()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        self.sync_motion()
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        self._spinner_timer.stop()
+        super().hideEvent(event)
+
+    def _schedule_flush(self) -> None:
+        # Avoid restarting the timer for every event in a long stream.
+        if not self._activity_timer.isActive():
+            self._activity_timer.start()
 
     def set_activity(self, text: str, color: str) -> None:
         """Queue activity; UI updates are limited to ten per second."""
+        if self._pending_activity is None:
+            self._schedule_flush()
         self._pending_activity = (text, color)
 
     def flush_activity(self) -> None:
@@ -180,43 +217,58 @@ class LogPanel(QWidget):
             return
         text, color = self._pending_activity
         self._pending_activity = None
+        if not self._pending_entries:
+            self._activity_timer.stop()
         if not text:
-            self._breath.stop()
-            self._effect.setOpacity(1.0)
             self.activity_label.hide()
+            self.sync_motion()
             return
-        self.activity_label.setText(f"⟳  {text}")
-        self.activity_label.setStyleSheet(
-            f"color: {color or COLORS['text_muted']};"
-        )
+        self.activity_label.setText(text)
+        tint = QColor(color or COLORS["text_muted"])
+        if not tint.isValid():
+            tint = QColor(COLORS["text_muted"])
+        if tint.lightnessF() < 0.72:
+            tint.setHslF(tint.hslHueF(), tint.hslSaturationF(), 0.72)
+        style = f"color: {tint.name()};"
+        if style != self.activity_label.styleSheet():
+            self.activity_label.setStyleSheet(style)
         self.activity_label.show()
-        if self._breath.state() != QPropertyAnimation.State.Running:
-            self._breath.start()
+        self.sync_motion()
 
     def clear(self) -> None:
         self._pending_entries.clear()
+        if self._pending_activity is None:
+            self._activity_timer.stop()
         self.view.clear()
         self.view.follow_tail()
 
     def render_entries(self, entries: list[dict[str, Any]]) -> None:
-        """Перебудувати журнал з нуля — лише при перемиканні середовища."""
+        """Rebuild the log only when switching workspaces."""
+        self._pending_activity = None
+        self._activity_timer.stop()
+        self.activity_label.hide()
+        self.sync_motion()
         self._pending_entries = list(entries)
         self.view.clear()
-        # Чуже середовище відкриваємо на найсвіжішому записі, навіть якщо
-        # в попередньому журнал був відгорнутий угору.
+        # Open the new workspace at its latest entry, even if the user
+        # had scrolled up in the previous workspace.
         self.view.follow_tail()
         self.flush_log()
 
     def append_entry(self, entry: dict[str, Any]) -> None:
-        """Поставити запис у чергу; малює його наступний flush_log."""
+        """Queue an entry for the next flush_log."""
         self._pending_entries.append(entry)
+        if len(self._pending_entries) == 1:
+            self._schedule_flush()
 
     def flush_log(self) -> None:
-        """Віддати всю чергу одним записом у документ."""
+        """Write the entire queue to the document in one operation."""
         if not self._pending_entries:
             return
         entries = self._pending_entries
         self._pending_entries = []
+        if self._pending_activity is None:
+            self._activity_timer.stop()
         chunks: list[str] = []
         for entry in entries:
             chunks.append(self._entry_html(entry))
@@ -268,7 +320,7 @@ class LogPanel(QWidget):
         )
 
     def _thumbnail(self, raw_path: str) -> QImage | None:
-        """Прев'ю з кешу за (шлях, час зміни, розмір) — диск читаємо раз."""
+        """Cache the preview by path, modification time and size for a single disk read."""
         path = Path(raw_path)
         if path.suffix.casefold() not in IMAGE_SUFFIXES:
             return None

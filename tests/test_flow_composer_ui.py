@@ -56,7 +56,7 @@ def test_edit_flow_dialog_targets_existing_flow_and_disables_grill_by_default(
     assert dialog.grill.isChecked() is False
     assert dialog.reasoning.currentData() == "medium"
     assert dialog.model.count() > 0
-    assert dialog.compose_button.text() == "Змінити Flow"
+    assert dialog.compose_button.text() == "Edit Flow"
     dialog.deleteLater()
 
 
@@ -87,7 +87,7 @@ def test_composer_worker_forwards_selected_reasoning_effort(
     picture = tmp_path / "reference.png"
     picture.write_bytes(b"image")
     worker = ComposerWorker(
-        "Створи Flow",
+        "Build a Flow",
         "gpt-5.6-sol",
         tmp_path,
         target,
@@ -131,7 +131,7 @@ def test_edit_worker_loads_and_changes_the_exact_selected_flow(
     monkeypatch.setattr(composer_module, "CodexAdapter", CodexStub)
     completed: list[str] = []
     worker = ComposerWorker(
-        "Перейменуй Flow",
+        "Rename the Flow",
         "gpt-5.6-terra",
         tmp_path,
         target,
@@ -145,5 +145,5 @@ def test_edit_worker_loads_and_changes_the_exact_selected_flow(
     assert completed == [str(target)]
     assert calls[0]["reasoning_effort"] == "high"
     assert "load_flow" in calls[0]["developer_instructions"]
-    assert "не створюй новий Flow" in calls[0]["developer_instructions"]
+    assert "Do not create a new Flow" in calls[0]["developer_instructions"]
     assert str(target) in calls[0]["prompt"]

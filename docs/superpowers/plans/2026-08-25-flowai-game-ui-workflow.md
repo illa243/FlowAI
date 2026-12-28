@@ -1,63 +1,63 @@
-# FlowAI: Flow для ігрових UI-задач
+# FlowAI workflow for game UI design
 
-Дата специфікації: 2026-08-25  
-Статус: реалізовано; reference cache і resumable STOP/checkpoint додано 2026-08-25.  
-Мобільна ревізія 2026-08-25 (portrait-only, Photoshop-рендер із першого кроку, ui_kit.json, layout manifest, art-placeholder) — реалізовано того ж дня: шаблон і engine оновлені за §10, тести в `tests/test_mobile_revision.py`.
+Specification dated August 25, 2026
+Implemented with a reference cache, resumable STOP and checkpoints on August 25, 2026.
+The August 25 mobile revision added portrait-only output, Photoshop rendering from the first step, ui_kit.json, layout manifests and art placeholders. The template and engine were updated that day as described in section 10. See `tests/test_mobile_revision.py` for tests.
 
-## 1. Мета
+## 1. Purpose
 
-Реалізувати в FlowAI спеціалізований, але побудований на наявних типах нод Flow для створення нових ігрових UI-екранів, restyle та точкової модифікації UI. Flow має перетворити одноразовий запит користувача на погоджений список завдань, створити чотири PNG-концепти, дати користувачу вибрати або поєднати їх, побудувати справжній редагований PSD у Photoshop 2022, провести технічний QA та зберегти накопичені знання.
+Build a specialized Flow from existing node types to create, restyle or edit individual game UI screens. Turn one request into an approved task list, create four PNG concepts, let the user select or combine them, build an editable PSD in Photoshop 2022, run technical QA and save lessons for future tasks.
 
-Цільова область — **портретний казуальний мобільний UI**, той самий, що описаний у skill `modern-ui`: ілюстративний 2.5D, а не пласкі web-екрани. Це не одна з можливих платформ, а єдина: бібліотека з 66 референсів, критерії QA і словник станів побудовані саме під неї.
+The sole target is **portrait casual mobile game UI** in the illustrative 2.5D style described by `modern-ui`. The library of 66 references, QA criteria and state vocabulary all target this platform.
 
-Єдиний рендерер на всіх етапах — **Photoshop 2022 через COM/JSX**. Concept Executor не «малює картинку» абстрактним інструментом: він будує шаровий документ тим самим містком, що описаний у §6, і експортує з нього PNG. Через це PSD Builder не перемальовує затверджений екран, а доводить уже наявний документ до вимог §6, а вся геометрія відома числом і потрапляє в layout manifest.
+Use **Photoshop 2022 through COM/JSX** for all rendering. Concept Executor builds a layered document through the bridge described in section 6 and exports the PNG from it. PSD Builder refines the approved document to meet the requirements of section 6. The layout manifest records exact numeric geometry directly from the document.
 
-Усі створені файли, включно зі службовими, мають залишатися всередині теки відповідного проєкту. Перезапуск FlowAI, закриття діалогів або GrillMe не повинні втрачати прогрес, вибір чи введені правки.
+Keep every generated file, including support files, in its project directory. Retain progress, selections and entered changes when FlowAI restarts or a dialog or GrillMe closes.
 
-### 1.1. Поза межами
+### 1.1. Out of scope
 
-Названо явно, щоб QA не вимагав того, чого Flow не обіцяє, а користувач не чекав:
+These exclusions define the limits of the deliverables and QA.
 
-- атлас, спрайт-пакінг, масштаби @2x/@3x і рушійні метадані — це пайплайн проєкту, а не дизайну;
-- локалізовані рендери (див. §2.2 — обмеження на запас тексту лишається, самі переклади ні);
-- анімація й motion design: PSD не носій руху, тому Flow його не описує й не оцінює;
-- планшети та ландшафтна орієнтація;
-- генерація ілюстративного арту (персонажі, пропси, мальовані фони) — див. правило placeholder у §2.2.
+- Atlases, sprite packing, @2x/@3x variants and engine metadata belong to the project's asset pipeline.
+- Localized renders are excluded. The text expansion allowance in section 2.2 still applies.
+- Animation and motion design fall outside the static PSD deliverable and its QA.
+- Tablet and landscape layouts.
+- Illustrated characters, props and painted backgrounds. Follow the placeholder rule in section 2.2.
 
-## 2. Вимоги користувача
+## 2. User requirements
 
-- Початковий промпт вводиться один раз і використовується для побудови завдань.
-- UI Planner створює Tasks відносно промпту, вкладених референсів, локального профілю та глобального skill `modern-ui` (канонічне hyphen-case ім'я для запланованого `modern_ui`).
-- До запуску Tasks користувач бачить план, припущення та може відредагувати або повернути його Planner.
-- Погоджений план заморожується у checkpoint і не перебудовується на retry або після перезапуску.
-- Одне завдання Tasks Manager відповідає одному логічному UI-екрану з усіма застосовними станами.
-- Для нового UI-сетапу першим завданням створюється UI kit. Для restyle UI kit виводиться з наданих референсів. У обох випадках цей task віддає `ui_kit.json` із токенами стилю; кожен наступний screen task несе `ui_kit_ref` і не має права від них відходити.
-- Concept Executor створює рівно чотири варіанти V01–V04. Кожен варіант — це два PNG: `V0N.png` — екран на повний canvas в основному стані, і `V0N_board.png` — борд із прев'ю решти застосовних станів. Затверджується, хешується й потрапляє в `approved_artifact_hash` саме `V0N.png`; борд існує для вибору варіанта та для QA станів.
-- Поруч із кожним варіантом Executor кладе `layout_manifest.json` із точною геометрією: bbox кожного інтерактивного елемента, його роль, anchor, набір станів, окремі `tap_box` і `text_box`, а для масштабованих панелей — 9-slice margins. Photoshop знає ці числа точно, тож манифест не оцінка, а витяг.
-- Ілюстративні ділянки (персонажі, пропси, мальовані фони, фактури) створюються як явно позначені art-placeholder шари в правильному боксі плюс запис у `art_requests.json` із брифом на кожну. Якщо в `references/art/` уже лежить готовий асет — вставляється він. QA не має права валити варіант за «немає намальованого персонажа»: тільки за відсутній, неправильно розміщений або неописаний placeholder.
-- Користувач може вибрати один, декілька або жодного варіанта.
-- Якщо вибрано декілька варіантів, користувач описує, що взяти з кожного; Executor створює один Synthesis-варіант за тим самим контрактом, що й концепти (екран, борд, layout manifest, шаровий документ), який окремо проходить QA і підтвердження. Стадія PSD Builder — доведення документа до вимог §6 — не починається до затвердження Synthesis PNG.
-- Якщо жоден варіант не підходить, користувач задає правки й запускається новий PNG-раунд.
-- Після затвердження одного PNG створюється один справжній редагований PSD на екран через Photoshop 2022. Builder не перемальовує екран з нуля: він відкриває той самий шаровий документ, з якого експортовано затверджений `V0N.png`, і доводить його до вимог §6.
-- PSD спочатку перевіряє QA, після чого результат обов'язково підтверджує користувач.
-- Builder може домальовувати приховані ділянки, наприклад фон під винесеною на окремий шар кнопкою. Видимий композит при ввімкнених шарах не повинен відрізнятися від затвердженого `V0N.png`. Борд у цьому порівнянні не бере участі — інакше вимога була б невиконанною за побудовою.
-- Часового ліміту Executor немає. Flow переходить у `Pause · Attention`, коли той самий blocking-дефект приходить від QA удруге поспіль або коли повертається дефект, якого минулого разу вже не було.
-- STOP доступний під час роботи, Pause та Attention. Перше натискання перериває
-  активний turn, повертає ноду разом з inputs у чергу і зберігає
-  `stopped_resumable` checkpoint; versioned best локальної операції лишається на
-  диску. Повторне натискання примусово закриває транспорт, але також не видаляє
-  checkpoint або Tasks progress. Видалення прогресу — окрема підтверджувана дія.
-- QA і користувацькі рев'ю автоматично оновлюють локальні знання проєкту.
-- Глобальний `modern-ui` змінюється лише після окремого підтвердження користувача; зміна бібліотеки референсів також не переписує аналіз автоматично.
+- Enter the initial prompt once and reuse it to build tasks.
+- UI Planner derives tasks from the prompt, attached references, local profile and global `modern-ui` skill (the canonical hyphenated name for the proposed `modern_ui`).
+- Before starting tasks, show the plan and assumptions. Allow the user to edit them or return the plan to Planner.
+- Freeze the approved plan in the checkpoint. Retain it through retries and restarts.
+- One Tasks Manager task covers one logical screen and all its applicable states.
+- Start a new design with a UI kit task. Derive the kit from supplied references for a restyle. In both cases, the task emits style tokens in `ui_kit.json`. Each subsequent screen task includes `ui_kit_ref` and adheres to those tokens.
+- Concept Executor produces exactly four variants, V01–V04. Each has two PNGs, `V0N.png` for the full canvas in the main state and `V0N_board.png` for the review board with previews of the other states. Approve and hash only `V0N.png`, recording the hash in `approved_artifact_hash`. Use the board for selection and state QA.
+- Alongside each variant, Executor writes `layout_manifest.json` with exact geometry from Photoshop. Include a bounding box, role, anchor, states and separate `tap_box` and `text_box` for each interactive element, plus nine-slice margins for scalable panels.
+- For illustrated areas such as characters, props, painted backgrounds and textures, place a labeled art placeholder layer in the correct bounds and include a brief in `art_requests.json`. Use a finished asset from `references/art/` when available. QA can flag a missing, misplaced or undocumented placeholder. A missing final illustration alone does not fail QA.
+- The user can choose one, several or none of the variants.
+- For multiple selections, the user explains which parts to take from each. Executor produces one Synthesis variant with the same screen, board, layout manifest and layered document as a concept. Run separate QA and obtain confirmation of its PNG before PSD Builder refines the document under section 6.
+- If no variant is suitable, collect the user's changes and begin another PNG round.
+- After one PNG is approved, deliver one editable PSD per screen in Photoshop 2022. Builder reopens the layered source of the approved `V0N.png` and refines it to meet section 6.
+- QA checks the PSD first. The user must then confirm the result.
+- Builder can fill hidden areas such as the background under a button on its own layer. The visible composite with layers enabled must match the approved `V0N.png`. Exclude the review board from this comparison because it includes multiple states.
+- Executor has no time limit. Enter `Pause · Attention` on two consecutive reports of the same blocking defect or when a previously resolved defect returns.
+- STOP is available during execution, Pause and Attention. The first press interrupts
+  the active turn, requeues the node with its inputs and saves a
+  `stopped_resumable` checkpoint. The best versioned local candidate remains on
+  disk. A second press closes the transport while preserving the checkpoint
+  and task progress. Discarding progress requires a separate confirmation.
+- QA and user reviews automatically update local project knowledge.
+- Changes to the global `modern-ui` skill require separate user confirmation. Changes to the reference library do not automatically rewrite its analysis.
 
-### 2.1. Затверджена бібліотека UI-референсів
+### 2.1. Approved UI reference library
 
-Фактичне джерело на диску: `C:\Users\illia\Desktop\UI_refs`. Шлях із початкового повідомлення `C:\Users\illia\Desktop\UI\_refs` не існував, тому Flow використовує знайдену сусідню теку `UI_refs` і не створює другу копію бібліотеки.
+Use `C:\FlowAI-Resources\UI_refs` as the source. The originally supplied path `C:\FlowAI-Resources\UI\_refs` did not exist, so the Flow uses the existing `UI_refs` folder without duplicating the library. The published examples use portable sample paths.
 
-У бібліотеці один раз проаналізовано 66 зображень у шести сім'ях: Clash Royale, Flambe, Merge Restyle, Pop Flow Odyssey, Royal Match і Tasty Travel. Результат збережено в:
+A one-time analysis covered 66 images in six families, Clash Royale, Flambe, Merge Restyle, Pop Flow Odyssey, Royal Match and Tasty Travel. The results were saved in the following directory.
 
 ```text
-C:\Users\illia\.codex\skills\modern-ui\
+C:\FlowAI-Resources\skills\modern-ui\
   SKILL.md
   references\ui-reference-analysis.md
   references\reference-manifest.json
@@ -65,53 +65,53 @@ C:\Users\illia\.codex\skills\modern-ui\
   scripts\build_reference_cache.py
 ```
 
-SHA-256 поточної бібліотеки: `efb174469a315311007dda9aea6d8ee12c7bd8566ca0debbd1bf11178e10b6b4`.
+The library's SHA-256 is `efb174469a315311007dda9aea6d8ee12c7bd8566ca0debbd1bf11178e10b6b4`.
 
-Стиль нових макетів має рівнятися на записаний аналіз. Planner вибирає одну основну reference family і щонайбільше дві допоміжні риси **один раз на весь проєкт** і записує їх у `ui_project_spec.art_direction`; усі tasks їх успадковують. Вибір per-task дав би магазин у стилі Clash Royale і level complete у стилі Tasty Travel — набір гарних картинок замість UI однієї гри. Executor та QA отримують у контексті `reference_analysis_receipt` зі шляхом до готового аналізу, кількістю файлів і хешем бібліотеки, а skill `modern-ui` зобов'язує прочитати цей файл перед будь-яким рішенням про стиль. Сам текст аналізу в промпт не вклеюється, щоб не роздувати контекст щоходу. Вони не запускають повторний повний аналіз 66 картинок і не змішують усі сім'ї в один випадковий стиль. Окремі оригінали можна відкрити лише точково, коли поточному task потрібне конкретне візуальне порівняння.
+Use the saved analysis for new designs. Planner selects a primary reference family and at most two supporting traits **once for the entire project** and records them in `ui_project_spec.art_direction`. Every task inherits this choice, keeping the shop and level completion screens consistent. Executor and QA receive a `reference_analysis_receipt` with the analysis path, file count and library hash. The `modern-ui` skill requires reading this file before making style decisions. Keep the full text outside the prompt to save context. Reuse the analysis of the 66 images and consult individual originals only when the active task needs a specific visual comparison.
 
-Кожна style-aware agent node має `reference_cache`:
+Each style-aware agent node defines a `reference_cache`.
 
 ```json
 {
   "mode": "sha256_once",
-  "source_dir": "C:\\Users\\illia\\Desktop\\UI_refs",
-  "manifest_path": "C:\\Users\\illia\\.codex\\skills\\modern-ui\\references\\reference-manifest.json",
-  "analysis_path": "C:\\Users\\illia\\.codex\\skills\\modern-ui\\references\\ui-reference-analysis.md",
+  "source_dir": "C:\\FlowAI-Resources\\UI_refs",
+  "manifest_path": "C:\\FlowAI-Resources\\skills\\modern-ui\\references\\reference-manifest.json",
+  "analysis_path": "C:\\FlowAI-Resources\\skills\\modern-ui\\references\\ui-reference-analysis.md",
   "library_sha256": "efb174469a315311007dda9aea6d8ee12c7bd8566ca0debbd1bf11178e10b6b4"
 }
 ```
 
-FlowAI перевіряє файл-рівень SHA-256 один раз на runner і повторно використовує receipt для всіх нод із тим самим кешем. Це технічна перевірка актуальності, а не повторний AI-аналіз. Якщо додано, видалено або змінено хоч один референс, Flow не працює зі старим аналізом: він переходить у `Pause · Attention` з типом `reference_analysis_attention` і вимагає контрольованого одноразового оновлення manifest та analysis.
+FlowAI verifies per-file SHA-256 values once per runner and reuses the receipt across nodes with the same cache. This freshness check requires no new AI analysis. If a reference is added, removed or modified, the Flow enters `Pause · Attention` with type `reference_analysis_attention` and requests a controlled, one-time update of both manifest and analysis.
 
-Тека `UI_refs` і глобальний skill є джерелами тільки для читання. Усі результати конкретного запуску, локальні знання, тимчасові матеріали та артефакти й надалі створюються виключно всередині project workspace.
+Treat the `UI_refs` directory and global skill as read-only sources. Store all run outputs, local knowledge, temporary files and artifacts in the project workspace.
 
-### 2.2. Мобільні обмеження
+### 2.2. Mobile constraints
 
-Це та частина, яку неможливо додати після затвердження PSD: якщо концепт намальовано без запасу, ніякий downstream-крок його не врятує. Усі числа — дефолти, записані тут; Planner може перевизначити їх із brief, але мусить винести зміну в `assumptions`.
+Account for these constraints before approving a concept. Later steps cannot recover missing space. Planner may override the defaults based on the brief, but must record any changes in `assumptions`.
 
-**Canvas.** Дизайн-роздільність `1080×1920`. Це найвужчий випадок (9:16), і саме тому вона базова: вищі пристрої додають вертикального місця, а не забирають його. Макет мусить пережити діапазон `9:16 … 9:21`, тому кожен елемент має записаний `anchor` — до верху, низу, центру чи країв, — а не «лежить там, де його поклали».
+**Canvas.** Start at `1080×1920`, a 9:16 design with the least vertical space in the supported range. Taller devices add vertical space. To support `9:16 … 9:21`, give every element an explicit `anchor` at the top, bottom, center or edges.
 
-**Safe area.** Резервні смуги від країв дизайн-канви: `top 132`, `bottom 100`, `left 0`, `right 0` px. Верхня — під виріз/Dynamic Island, нижня — під home indicator. Критичні контроли (close, back, головна CTA, лічильники валюти) в ці смуги не заходять. Декор — може.
+**Safe area.** Reserve `top 132`, `bottom 100`, `left 0` and `right 0` px from the respective edges of the design canvas. Leave the top clear for cutouts or Dynamic Island and the bottom for the home indicator. Keep critical controls such as Close, Back, primary actions and currency counters outside these strips. Decoration may extend into them.
 
-**Тач-таргети.** Мінімум `144×144` px. Число не магічне: 1080 px дизайн-ширини на 360 dp логічної ширини дає рівно 3 px на dp, а `48 dp × 3 = 144`. Абсолютна нижня межа — 132 px (44 pt). Мінімальний проміжок між сусідніми тач-таргетами — 24 px. Перевіряється числом за `tap_box` із layout manifest, а не оком.
+**Touch targets.** Aim for at least `144×144` px. A design width of 1080 px at 360 dp gives 3 px per dp, so `48 dp × 3 = 144`. The absolute lower bound is 132 px (44 pt). Leave at least 24 px between adjacent touch targets. Verify the dimensions from `tap_box` in the layout manifest.
 
-**Стани.** Фіксований словник, узгоджений зі skill `modern-ui`: `default`, `pressed`, `disabled`, `selected`, `locked`, `claimed`, `available`, `insufficient_currency`, `loading`, `empty`, `error`. Курсорні стани (`hover`, `focus`, `mouse-over`) заборонені — на тачі їх не існує. Обов'язковість не «на розсуд», а виводиться з ролі елемента в layout manifest:
+**States.** Use the fixed vocabulary from `modern-ui`, covering `default`, `pressed`, `disabled`, `selected`, `locked`, `claimed`, `available`, `insufficient_currency`, `loading`, `empty` and `error`. Exclude pointer-specific states (`hover`, `focus` and `mouse-over`) from this touch workflow. The element's role in the layout manifest determines which states are required.
 
-| Роль елемента | Обов'язкові стани |
+| Element role | Required states |
 |---|---|
-| будь-яка кнопка | `default`, `pressed`, `disabled` |
-| контрол купівлі / витрати валюти | те саме плюс `insufficient_currency` |
-| колекційний або прогресивний елемент | те саме плюс `locked`, `claimed` |
-| перемикач, таб, вибір картки | те саме плюс `selected` |
-| список або контейнер із даними | `default`, `loading`, `empty` |
+| Any button | `default`, `pressed`, `disabled` |
+| Purchase or currency spending control | Button states plus `insufficient_currency` |
+| Collectible or progression element | Button states plus `locked` and `claimed` |
+| Toggle, tab or card selection | Button states plus `selected` |
+| List or data container | `default`, `loading`, `empty` |
 
-Завдяки цьому Plan QA має що блокувати: «немає застосовних states» перестає бути судженням і стає похідною від ролей.
+Plan QA can now identify missing applicable states directly from the roles.
 
-**Запас тексту.** Кожен текстовий контрол проєктується з запасом ≥ 30% довжини рядка — типова різниця UA/DE/RU відносно EN. Текст у PSD існує тільки як живий текстовий шар і ніколи не запікається в растр кнопки чи панелі. `text_box` у манифесті записується окремо від `tap_box`; напис, що торкається країв свого боксу, — блокуючий дефект.
+**Text expansion.** Allow at least 30% additional string length for localization. Keep PSD text in editable type layers, separate from button or panel rasters. Record `text_box` separately from `tap_box` in the manifest. Text touching the box edges is a blocking defect.
 
-**9-slice.** Кожна панель або кнопка, яку в грі розтягуватимуть, малюється з однорідним центром, а її margins потрапляють у layout manifest. Це рішення про те, *як малювати*, тому воно належить концепт-стадії, а не експорту.
+**Nine-slice scaling.** Give each stretchable panel or button a uniform center and record its margins in the layout manifest. Decide how it will stretch at the concept stage, before drawing the component.
 
-## 3. Архітектура Flow
+## 3. Flow architecture
 
 ```text
 Entry Prompt
@@ -121,47 +121,47 @@ UI Planner
 Plan QA
   ↓
 Plan Approval
-  ├─ правки → UI Planner
-  └─ підтверджено → Dynamic Tasks Manager
+  ├─ changes requested → UI Planner
+  └─ confirmed → Dynamic Tasks Manager
                          ↓
                   Concept Executor
                          ↓
                      Concept QA
                          ↓
                   Variant Selection
-                  ├─ жодного → Concept Executor
-                  ├─ один → PSD Builder
-                  └─ декілька → Synthesis Executor
+                  ├─ none → Concept Executor
+                  ├─ one → PSD Builder
+                  └─ multiple → Synthesis Executor
                                       ↓
                                   Synthesis QA
                                       ↓
                               Synthesis Approval
-                              ├─ правки → Synthesis Executor
-                              └─ прийнято → PSD Builder
+                              ├─ changes requested → Synthesis Executor
+                              └─ approved → PSD Builder
                                                 ↓
                                              PSD QA
                                                 ↓
                                         Asset Approval
-                                        ├─ правки → PSD Builder
-                                        └─ прийнято → Tasks Manager
+                                        ├─ changes requested → PSD Builder
+                                        └─ approved → Tasks Manager
 
-UI Knowledge Curator — Work Reviewer, який виконується один раз наприкінці запуску і підсумовує роботу. Поточне навчання після кожного QA чи рішення користувача пишуть самі Result-ноди з `learning_enabled`, одразу в момент рішення, а не Curator.
+UI Knowledge Curator is a Work Reviewer that summarizes the run once at the end. Result nodes with `learning_enabled` record lessons immediately after each QA or user decision.
 ```
 
-Використовуються наявні типи нод:
+Reuse the following node types.
 
-- `Prompt Reviewer` як UI Planner;
-- `Tasks Manager` як Dynamic Tasks Manager;
-- `Executor` як Concept Executor, Synthesis Executor і PSD Builder;
-- `Task Reviewer` як Plan QA, Concept QA, Synthesis QA і PSD QA;
-- `Result` у режимах `plan_approval`, `variant_selection` та `asset_approval`;
-- `Work Reviewer` як UI Knowledge Curator.
+- `Prompt Reviewer` as UI Planner
+- `Tasks Manager` as Dynamic Tasks Manager
+- `Executor` as Concept Executor, Synthesis Executor and PSD Builder
+- `Task Reviewer` as Plan QA, Concept QA, Synthesis QA and PSD QA
+- `Result` in `plan_approval`, `variant_selection` and `asset_approval` modes
+- `Work Reviewer` as UI Knowledge Curator
 
-## 4. Контракти даних
+## 4. Data contracts
 
 ### 4.1. UI project spec
 
-UI Planner повертає JSON:
+UI Planner returns the following JSON.
 
 ```json
 {
@@ -203,13 +203,13 @@ UI Planner повертає JSON:
 }
 ```
 
-`platform` має єдине значення: Flow робить портретний мобільний UI (§1). Plan QA блокує spec, у якому воно інше або відсутнє.
+The only supported `platform` is portrait mobile (section 1). Plan QA rejects a missing or different value.
 
-`art_direction` вибирається один раз на проєкт, `ui_kit` заповнюється після завершення першого task (UI kit) і після цього не змінюється. У кожного screen task `ui_kit_ref` дорівнює цьому ж значенню — надлишковість тут навмисна: task має бути самодостатнім, бо Executor отримує його окремо від spec.
+Choose `art_direction` once per project. Set `ui_kit` after completing the first task (UI kit) and keep it fixed. Each screen task repeats this value in `ui_kit_ref` so Executor can process the task independently of the full specification.
 
-`states` — підмножина словника з §2.2; обов'язковий мінімум виводиться з ролей елементів, а не з бажання Planner. `export_profile`: `baseline` — PNG станів у дизайн-роздільності, `sliced` — те саме плюс 9-slice margins для масштабованих елементів.
+`states` must be a subset of the vocabulary in section 2.2 with the required minimum determined by element roles. In `export_profile`, `baseline` exports state PNGs at design resolution. `sliced` also includes nine-slice margins for scalable elements.
 
-Tasks Manager приймає `task_source: input_once`. Під час першого виконання він нормалізує `ui_project_spec.tasks`, записує `ui_plan_snapshot`, `ui_plan_hash` і заморожений список Tasks у checkpoint. Наступні проходи читають лише snapshot.
+Tasks Manager accepts `task_source: input_once`. On its first execution, normalize `ui_project_spec.tasks` and save `ui_plan_snapshot`, `ui_plan_hash` and the frozen task list in the checkpoint. Subsequent runs through the manager read only the snapshot.
 
 ### 4.2. Variant manifest
 
@@ -234,19 +234,19 @@ Tasks Manager приймає `task_source: input_once`. Під час першо
 }
 ```
 
-`path` — екран на повний canvas в основному стані. Це канонічний артефакт: його бачить `variant_selection`, його hash іде в `approved_artifact_hash`, з ним звіряється composite PSD.
+`path` is the main-state screen at full canvas size. It is the canonical artifact shown by `variant_selection`, hashed in `approved_artifact_hash` and compared with the PSD composite.
 
-`board_path` — review board: той самий екран плюс прев'ю решти застосовних станів. Він потрібен, щоб користувач вибирав варіант, уже побачивши стани, і щоб Concept QA міг їх оцінити. Але він ніколи не є еталоном для composite.
+`board_path` is a review board with the same screen and previews of the other applicable states. Users can consider the states when choosing a variant and Concept QA can assess them. Exclude it from composite matching.
 
-`psd_path` — шаровий документ, з якого експортовано обидва PNG. Саме його продовжує PSD Builder після затвердження варіанта, тому збіг composite із затвердженим PNG забезпечується побудовою, а не старанням.
+`psd_path` identifies the layered document used to export both PNGs. PSD Builder continues from this document after approval, preserving a direct link between the approved screen and the final composite.
 
-Усі чотири варіанти мають однакову функцію, контент, canvas, набір станів і однакові art-placeholder бокси, але відрізняються композицією, ієрархією, shape language, матеріалами та декором. Саме ці п'ять осей Photoshop і малює сам — тому placeholder на місці ілюстрації не знецінює порівняння варіантів.
+All four variants share the same function, content, canvas, states and art placeholder bounds. Vary the composition, hierarchy, shape language, materials and decoration. Photoshop renders these five design choices, so illustration placeholders still allow a meaningful comparison.
 
-Concept QA повертає загальний `verdict` і `variant_reviews`. Якщо провалився лише V03, наступний контракт містить `retry_variant_ids: ["V03"]` і frozen hash решти. Executor не має права змінювати прийняті варіанти.
+Concept QA returns an overall `verdict` and `variant_reviews`. If only V03 fails, the next contract carries `retry_variant_ids: ["V03"]` and freezes the other hashes. Executor must preserve approved variants.
 
 ### 4.2.1. Layout manifest
 
-Поруч із кожним `V0N.png` лежить `V0N_layout.json` — витяг точної геометрії з Photoshop-документа. Він існує, щоб мобільні правила з §2.2 перевірялися числом, а не оком:
+Store `V0N_layout.json` alongside each `V0N.png`. It extracts geometry directly from the Photoshop document for numeric checks of the mobile rules in section 2.2.
 
 ```json
 {
@@ -269,14 +269,14 @@ Concept QA повертає загальний `verdict` і `variant_reviews`. �
 }
 ```
 
-- `tap_box` обов'язковий для кожної інтерактивної ролі; `text_box` — для кожного елемента з текстом; `nine_slice` — для кожного масштабованого; `critical: true` позначає контроли, яким заборонено заходити в safe area.
-- QA звіряє манифест механічно: `tap_box ≥ 144×144` (абсолютний мінімум 132), проміжок між сусідніми `tap_box` ≥ 24 px, критичні елементи всередині safe area, у кожного елемента є `anchor`, набір `states` відповідає ролі за таблицею §2.2, текст не торкається країв `text_box`.
-- Манифест звіряється і з самим PNG: елемент, якого не видно на рендері, або видимий контрол без запису в манифесті — блокуючий дефект.
-- `art_requests.json` — брифи на ілюстративні placeholder: id, бокс, опис бажаного арту, посилання на готовий асет із `references/art/`, якщо він уже є.
+- Require `tap_box` for each interactive role, `text_box` for elements containing text and `nine_slice` for scalable elements. Mark controls that must avoid reserved strips with `critical: true`.
+- QA checks `tap_box ≥ 144×144` (absolute minimum 132), at least 24 px between adjacent `tap_box` regions, critical elements within the usable area, an `anchor` on each element, role-appropriate `states` from section 2.2 and text clear of the `text_box` edges.
+- Cross-check the manifest against the PNG. An element missing from the render or a visible control missing from the manifest is a blocking defect.
+- `art_requests.json` contains briefs for illustration placeholders with an ID, bounds, art description and a link to an existing asset in `references/art/` if available.
 
 ### 4.3. Result response
 
-Усі спеціалізовані Result повертають:
+Every specialized Result returns the following.
 
 ```json
 {
@@ -289,7 +289,7 @@ Concept QA повертає загальний `verdict` і `variant_reviews`. �
 }
 ```
 
-`plan_approval` показує редагований JSON-план. `variant_selection` показує checkbox, прев'ю та описи V01–V04. `asset_approval` показує PSD QA, rendered previews, PSD/exports/manifest і допускає override лише для `visual_preference`.
+`plan_approval` displays an editable JSON plan. `variant_selection` shows checkboxes, previews and descriptions of V01–V04. `asset_approval` displays PSD QA, rendered previews, the PSD, exports and manifest. It permits overrides only for `visual_preference`.
 
 ### 4.4. QA schema
 
@@ -313,58 +313,58 @@ Concept QA повертає загальний `verdict` і `variant_reviews`. �
 }
 ```
 
-Одного score недостатньо для проходження. `verdict=false` є обов'язковим при будь-якому blocking issue. `visual_preference` може бути прийнятий користувачем; `visual_mismatch`, `technical_blocker` і `missing_requirement` — ні.
+A passing score alone is insufficient. Any blocking issue requires `verdict=false`. Only `visual_preference` is eligible for user approval. `visual_mismatch`, `technical_blocker` and `missing_requirement` cannot be overridden.
 
-Порушення мобільних правил із §2.2 — замалий тач-таргет, критичний контрол у safe area, відсутній anchor, текст без запасу, курсорний стан, відхилення від токенів `ui_kit.json` — класифікуються як `technical_blocker`, а не `visual_preference`. Кнопка 118 px не «справа смаку»: у неї не влучить палець. Окрема категорія для цього не потрібна — достатньо того, що `technical_blocker` не підлягає override.
+Classify violations of section 2.2 as `technical_blocker`. These include small touch targets, critical controls inside reserved strips, missing anchors, insufficient text space, pointer states or deviations from `ui_kit.json` tokens. A 118 px button is difficult to tap. It cannot be dismissed as a `visual_preference`. The existing `technical_blocker` category already prevents an override.
 
-Якщо `severity` не вказано, `visual_preference` отримує `warning`, а решта категорій — `blocking`. Інакше пропущене поле мовчки закривало б override, який цей контракт обіцяє. Явно вказаний `blocking` лишається блокуючим і для `visual_preference`: це свідоме рішення QA, а не пропуск.
+When `severity` is absent, default `visual_preference` to `warning` and all other categories to `blocking`. This preserves the intended override for preferences. Explicit `blocking` severity still blocks approval for `visual_preference` because QA specified it deliberately.
 
-## 5. Result, checkpoint і retry guard
+## 5. Result, checkpoints and retry protection
 
 - `Result.confirmation_mode`: `standard|plan_approval|variant_selection|asset_approval`.
-- `Result.confirmation_ports`: список портів, для яких показується діалог, типово `true,false`; UI-шаблон використовує `true`, щоб негативний технічний QA автоматично повертав роботу Executor.
-- Чернетки Result зберігають note, вибрані variant IDs, редагований план і стан GrillMe.
-- Trusted receipt для Tasks Manager створюється лише Result із `final_task_result: true`. Проміжні Plan/Variant/Synthesis Result не завершують task.
-- Retry guard зберігає для result/task останні defect IDs, усі бачені раніше defect IDs і score. `retry_attention` intervention замість чергової автоматичної спроби створює або друга поспіль поява того самого blocking defect (поріг `retry_guard_threshold`, типово 2), або повернення дефекту, якого минулого разу вже не було. Саме лише падіння score регресією не вважається: бали просідають і від нових, ще не бачених зауважень.
-- Attention не видаляє queue, pending inputs, outputs, history, файли чи чернетки.
-- Resumable STOP перериває активний turn, повертає ноду та inputs у queue і
-  зберігає стан `stopped_resumable`, тому продовжити можна одразу кнопкою Run
-  або після повного перезапуску FlowAI. Навіть примусове переривання транспорту
-  не дорівнює Discard; очищення checkpoint виконує лише окрема команда.
-- Зупинений запуск не підсумовується: Work Reviewer робив би висновки про роботу, яку не довели до кінця.
-- Запит STOP знімає бар'єр паузи, інакше переривання на Pause не могло б дійти
-  до runner. Наступна Pause після STOP ігнорується.
+- `Result.confirmation_ports` lists the ports that open a dialog. It defaults to `true,false`. The UI template uses `true` to route technical failures directly back to Executor.
+- Result drafts store the note, selected variant IDs, edited plan and GrillMe state.
+- Only a Result with `final_task_result: true` issues a trusted Tasks Manager receipt. Intermediate Plan, Variant and Synthesis results leave the task open.
+- For each result and task, retain the latest defect IDs, all previously observed IDs and the score. Raise a `retry_attention` intervention when the same blocking defect appears on consecutive reviews (`retry_guard_threshold` defaults to 2) or a resolved defect returns. A lower score alone can reflect a new finding and is insufficient to establish a regression.
+- Attention preserves the queue, pending inputs, outputs, history, files and drafts.
+- Resumable STOP interrupts the active turn, requeues the node and inputs and
+  saves `stopped_resumable` state. Select Run to continue immediately or resume
+  after restarting FlowAI. Even forcibly closing the transport preserves the
+  checkpoint. Only the separate Discard command clears it.
+- Skip the Work Reviewer summary for stopped runs because work is incomplete.
+- A STOP request releases the pause barrier so it can reach the runner.
+  Ignore subsequent Pause requests after STOP.
 
-## 6. Photoshop і PSD
+## 6. Photoshop and PSD files
 
-Photoshop 2022 — єдиний рендерер Flow, від першого концепту до фінального PSD (§1). Photoshop adapter:
+Photoshop 2022 renders the entire Flow from initial concept to final PSD (section 1). The Photoshop adapter performs these operations.
 
-- перевіряє Windows і наявність Photoshop 2022/COM; ця перевірка виконується перед першим Concept Executor, а не перед PSD Builder — без Photoshop Flow не має чим малювати вже перший раунд;
-- створює runtime JSX лише у `<project>/.flowai/runtime/`;
-- запускає JSX через Photoshop COM без консолі shell;
-- видаляє попередній validation report перед запуском, щоб звіт доводив саме цей прогін;
-- повторно відкриває PSD та збирає validation report;
-- разом із кожним рендером екрана витягає layout manifest (§4.2.1) із фактичних меж шарів — манифест ніколи не пишеться «з пам'яті» агента;
-- не створює placeholder PSD (art-placeholder шари всередині справжнього документа — інша річ і дозволені);
-- при відсутності Photoshop, шрифту або необхідного ресурсу повертає blocking attention.
+- Check Windows, Photoshop 2022 and COM before the first Concept Executor. Even the first concept round requires Photoshop.
+- Create runtime JSX only under `<project>/.flowai/runtime/`.
+- Run JSX through Photoshop COM without opening a shell console.
+- Remove the previous validation report before launching to ensure the next report belongs to this run.
+- Reopen the PSD and collect the validation report.
+- Extract the layout manifest (section 4.2.1) from actual layer bounds with every screen render. Avoid geometry inferred from agent memory.
+- Require a real PSD document. Art placeholder layers inside that document are allowed.
+- Raise a blocking Attention request if Photoshop, a font or a required resource is missing.
 
-PSD Builder стартує не з чистого документа, а з `psd_path` затвердженого варіанта — того самого файлу, з якого експортовано затверджений PNG.
+PSD Builder opens the selected variant's `psd_path`, the exact source of the approved PNG.
 
-PSD-вимоги:
+PSD requirements
 
-- один PSD на екран;
-- групи Background, Frame, Header, Content, Controls, Icons, Text і States;
-- editable text, buttons, panels, icons та state groups;
-- текст існує тільки як живі текстові шари і ніколи не запечений у растр контролу (§2.2, запас тексту);
-- складні ілюстрації/фактури як окремі растрові Smart Objects; art-placeholder шари підписані `ART_` і відповідають записам `art_requests.json`;
-- масштабовані панелі та кнопки мають однорідний центр, придатний для 9-slice, а margins записані в layout manifest;
-- Layer Comps для станів;
-- відновлений фон під відокремленими елементами;
-- composite render відповідає затвердженому `V0N.png` (не борду);
-- відсутні broken links;
-- створені state PNG exports, оновлений layout manifest і manifest.
+- One PSD per screen.
+- Groups for Background, Frame, Header, Content, Controls, Icons, Text and States.
+- Editable text, buttons, panels, icons and state groups.
+- Keep all text in live type layers, separate from control rasters (section 2.2, text expansion).
+- Use individual raster Smart Objects for complex illustrations and textures. Label art placeholders with `ART_` and match them to `art_requests.json`.
+- Give scalable panels and buttons uniform centers suitable for nine-slice scaling and record their margins in the layout manifest.
+- Create Layer Comps for states.
+- Restore the background beneath separated elements.
+- Match the composite to the approved `V0N.png` and exclude the board.
+- Resolve all broken links.
+- Export state PNGs and update the layout and asset manifests.
 
-## 7. Локальне навчання
+## 7. Local learning
 
 ```text
 learnings/
@@ -373,33 +373,33 @@ learnings/
   skill-proposals/
 ```
 
-`ui_learnings.jsonl` — append-only журнал структурованих QA та користувацьких review events. `ui_project_profile.md` — актуальна локальна пам'ять. Обидва файли оновлює Result-нода з `learning_enabled` одразу після кожного QA чи рішення користувача. Після прийнятого PSD Curator може створити diff-пропозицію в `skill-proposals/`; глобальний `modern-ui` не змінюється без явного підтвердження користувача.
+`ui_learnings.jsonl` is an append-only log of structured QA events and user reviews. `ui_project_profile.md` holds the current local profile. A Result node with `learning_enabled` updates both files after each QA or user decision. After PSD approval, Curator may draft a diff in `skill-proposals/`. Changes to the global `modern-ui` skill require explicit user approval.
 
-Пріоритет інструкцій:
+Instruction priority, highest first
 
 ```text
-поточні правки користувача
-→ затверджений task/spec
-→ локальний ui_project_profile
-→ глобальний modern-ui
-→ рекомендації QA
+Current user corrections
+→ Approved task and specification
+→ Local ui_project_profile
+→ Global modern-ui
+→ recommendations QA
 ```
 
-## 8. Структура файлів проєкту
+## 8. Project directory structure
 
 ```text
 project/
   ui_project_spec.json
   references/
-    art/                      ← готові ілюстративні асети, якщо є
+    art/                      ← Finished illustrations, when available
   tasks/<ui-kit-task>/
-    ui_kit.json               ← токени стилю: палітра, радіуси, рамки, шрифтові ролі, матеріали
+    ui_kit.json               ← Style tokens for palette, radii, borders, typography and materials
   tasks/<task-id>/
     concepts/round-001/
-      V01.png                 ← екран, основний стан; канонічний артефакт
-      V01_board.png           ← борд станів; тільки для вибору та QA
-      V01_layout.json         ← layout manifest (§4.2.1)
-      V01.psd                 ← шаровий документ; його продовжує PSD Builder
+      V01.png                 ← Main screen state and canonical artifact
+      V01_board.png           ← State board for selection and QA only
+      V01_layout.json         ← layout manifest (`4.2.1)
+      V01.psd                 ← Layered source for PSD Builder
       V02.png … V04.psd
       art_requests.json
       manifest.json
@@ -414,53 +414,53 @@ project/
   .flowai/runtime/
 ```
 
-Будь-який output path нормалізується відносно project workspace. Абсолютний шлях або `..`, що виходить за workspace, відхиляється. Старі раунди не перезаписуються.
+Normalize every output path relative to the project workspace. Reject absolute paths and `..` segments that escape it. Preserve earlier rounds.
 
-## 9. Критерії приймання
+## 9. Acceptance criteria
 
-- Неповний Entry Prompt створює редагований plan з явними assumptions; дефолти §2.2 підставляються самі, а їх перевизначення видно в assumptions.
-- Spec із `platform`, відмінним від `portrait_mobile`, або з курсорними станами блокується Plan QA.
-- Підтверджений plan відновлюється після перезапуску і не запускає Planner повторно.
-- Tasks Manager послідовно обробляє UI kit і всі screen tasks; `ui_kit.json` створюється першим task, і кожен наступний несе його hash у `ui_kit_ref`.
-- `primary_reference_family` одна на весь проєкт; Concept QA блокує відхилення екрана від токенів `ui_kit.json`.
-- Planner, Executor і visual QA використовують записаний `modern-ui` analysis для бібліотеки з 66 референсів, не запускаючи повторного corpus-wide аналізу.
-- Незмінна бібліотека дає cache hit за SHA-256; доданий, видалений або змінений файл дає `reference_analysis_attention` до роботи зі стилем.
-- Concept Executor створює рівно V01–V04: на кожен варіант екран `V0N.png`, борд `V0N_board.png`, `V0N_layout.json`, `V0N.psd` — і manifest із hash.
-- Порушення §2.2 (тач-таргет < 144 px, критичний контрол у safe area, відсутній anchor, текст без запасу) ловиться числом за layout manifest і класифікується як `technical_blocker` без права override.
-- Ілюстративні ділянки — підписані art-placeholder із брифом у `art_requests.json`; QA не валить варіант за відсутність намальованого арту, тільки за відсутній чи неописаний placeholder.
-- Провал V03 не змінює hash V01/V02/V04.
-- Працюють single-select, multi-select із Synthesis та reject-all із правками.
-- Закриття Result або GrillMe не втрачає checkbox, plan edit чи note.
-- GrillMe feedback передається правильному Executor у гілку FALSE.
-- PSD Builder продовжує `V0N.psd` затвердженого варіанта, а не малює екран заново; PSD реально відкривається Photoshop і має необхідні groups, editable layers та Layer Comps.
-- Прихований фон під відокремленим елементом відновлений, а composite збігається із затвердженим `V0N.png` (борд у порівнянні не бере участі).
-- Увесь текст у PSD — живі текстові шари; масштабовані елементи мають однорідний центр і записані 9-slice margins.
-- Технічний blocker не можна override; visual preference можна.
-- Друга поява того самого defect ID або повернення вже виправленого дефекту переводять Flow у `Pause · Attention` зі збереженим прогресом; падіння score саме собою — ні.
-- STOP активний у running, paused і attention state, причому на паузі він справді зупиняє Flow, а не чекає на Resume.
-- Після resumable STOP запуск продовжується як із того самого сеансу, так і після виходу з програми та повторного запуску FlowAI.
-- Усі артефакти та runtime-файли залишаються в project workspace.
-- Локальні learning-файли оновлюються автоматично; global skill — лише після підтвердження.
-- UI Flow template проходить validation; лінії не перетинаються або мають мінімальну кількість перетинів завдяки доріжкам і control points.
-- Наявні статичні Tasks Manager та standard Result лишаються сумісними без міграції старих Flow.
+- An incomplete Entry Prompt produces an editable plan with explicit assumptions. Apply the defaults from section 2.2 and list any overrides in the assumptions.
+- Plan QA blocks a `platform` other than `portrait_mobile` and any pointer-specific states.
+- Recover a confirmed plan on restart without rerunning Planner.
+- Tasks Manager processes the UI kit and screen tasks in sequence. The first task creates `ui_kit.json` and subsequent tasks carry its hash in `ui_kit_ref`.
+- Use a single `primary_reference_family` for the project. Concept QA blocks deviations from `ui_kit.json` tokens.
+- Planner, Executor and visual QA reuse the stored `modern-ui` analysis of 66 references without repeating the full analysis.
+- An unchanged library gets a SHA-256 cache hit. Added, removed or changed files trigger `reference_analysis_attention` before style work begins.
+- Concept Executor produces exactly V01–V04. Each variant has a screen `V0N.png`, board `V0N_board.png`, `V0N_layout.json`, `V0N.psd` and a manifest with hashes.
+- Use numeric layout checks to catch section 2.2 violations, including touch targets under 144 px, critical controls in reserved strips, missing anchors and insufficient text space. Classify them as `technical_blocker` with no override.
+- Label art placeholders and include a brief in `art_requests.json`. A missing or undocumented placeholder fails QA. An unfinished illustration alone is acceptable.
+- A failed V03 preserves the hashes of V01, V02 and V04.
+- Support single selection, multiple selection with Synthesis and rejection of all variants with feedback.
+- Closing Result or GrillMe preserves checkbox selections, plan edits and notes.
+- GrillMe feedback reaches the correct Executor through FALSE.
+- PSD Builder refines the approved `V0N.psd`. The file opens in Photoshop with the required groups, editable layers and Layer Comps.
+- Restore hidden backgrounds below separated elements. Match the visible composite to the approved `V0N.png`, excluding the board.
+- Keep all text editable and record nine-slice margins for scalable elements with uniform centers.
+- Allow overrides only for eligible visual preferences. Technical blockers remain binding.
+- A second occurrence of the same defect ID or the return of a resolved defect triggers `Pause · Attention` while preserving progress. A score decrease alone is insufficient.
+- STOP works while running, paused or in Attention. When paused, it stops the Flow immediately without waiting for Resume.
+- After a resumable STOP, users can continue in the same session or after restarting FlowAI.
+- Keep all artifacts and runtime files in the project workspace.
+- Update local learning files automatically. Confirm any global skill change first.
+- Validate the UI Flow template. Use lanes and control points to minimize or eliminate edge crossings.
+- Keep static Tasks Manager nodes and standard Result nodes compatible without migrating older Flows.
 
-## 10. Дельта реалізації мобільної ревізії
+## 10. Mobile revision implementation changes
 
-Виконано 2026-08-25. Валідація тут живе в промптах: код FlowAI не перевіряє `states` і `canvas` ([ui_workflow.py:252](file:///C:/Users/illia/Documents/DDA%20PF/FlowAI/flowai/ui_workflow.py)), тож текст нод — і є контракт. Перевірка Photoshop перед концепт-нодами — окремий прапор `photoshop_preflight` (лише preflight), бо `photoshop_required` тягне за собою ще й вимогу кінцевого `.psd` через `candidate_path`, якої концепт-нода з variant manifest виконати не може.
+Implemented August 25, 2026. The prompts enforce these rules because [ui_workflow.py](../../../flowai/ui_workflow.py) does not check `states` or `canvas` here. Use `photoshop_preflight` for a Photoshop availability check before concept nodes. `photoshop_required` also requires a final `.psd` in `candidate_path`, which a concept node returning a variant manifest cannot provide.
 
 `examples/game_ui_workflow.flowai.json`:
 
-- **ui-entry** — текст запрошення каже, що платформа фіксована (портретний мобайл), і просить лише розмір/екрани/стиль/референси.
-- **ui-planner** — інструкції: family один раз на проєкт; дефолти canvas/safe area з §2.2 з винесенням перевизначень у assumptions; словник станів і таблиця ролей; перший task — UI kit із `ui_kit.json`; `ui_kit_ref` і `anchor_plan` у кожному screen task; заборона курсорних станів.
-- **plan-qa** — blocking: `platform != portrait_mobile`, курсорні стани, відсутні canvas-дефолти, відсутній UI-kit task, family per-task замість per-project.
-- **concept-executor** — рендер через Photoshop COM (§6); на варіант: `V0N.png`, `V0N_board.png`, `V0N_layout.json`, `V0N.psd`, `art_requests.json`; `output_schema` доповнюється `board_path`, `board_sha256`, `layout_manifest_path`, `psd_path`.
-- **concept-qa** — числові перевірки §4.2.1 за layout manifest; звірка з токенами `ui_kit.json`; порушення §2.2 = `technical_blocker`.
-- **synthesis-executor / synthesis-qa** — той самий контракт варіанта, що й у концептів.
-- **psd-builder** — продовжує `V0N.psd`, не малює заново; живий текст; однорідний центр і margins для масштабованих елементів.
-- **psd-qa** — composite звіряється з `V0N.png`; перевірка живого тексту, `ART_`-шарів проти `art_requests.json`, оновленого layout manifest.
+- **ui-entry** states the fixed portrait mobile target and asks only for size, screens, style and references.
+- **ui-planner** sets one family per project, uses section 2.2 defaults for canvas and safe area, records overrides in assumptions and follows the state vocabulary and role table. Start with a UI kit task that produces `ui_kit.json`. Include `ui_kit_ref` and `anchor_plan` on every screen task. Exclude pointer states.
+- **plan-qa** blocks `platform != portrait_mobile`, pointer states, missing canvas defaults, an absent UI kit task and per-task family selection.
+- **concept-executor** renders through Photoshop COM (section 6) and produces `V0N.png`, `V0N_board.png`, `V0N_layout.json`, `V0N.psd` and `art_requests.json` for each variant. Extend `output_schema` with `board_path`, `board_sha256`, `layout_manifest_path` and `psd_path`.
+- **concept-qa** checks geometry numerically against the manifest per section 4.2.1 and verifies `ui_kit.json` tokens. Section 2.2 violations are a `technical_blocker`.
+- **synthesis-executor / synthesis-qa** use the same variant contract as concepts.
+- **psd-builder** continues from `V0N.psd`. Preserve live text, uniform centers and margins for scalable elements.
+- **psd-qa** compares the composite to `V0N.png` and checks live type, `ART_` layers against `art_requests.json` and the updated layout manifest.
 
-Код FlowAI:
+FlowAI implementation notes
 
-- перевірка Photoshop 2022/COM перед першим Concept Executor, а не перед PSD Builder (§6);
-- `find_variants` у [ui_workflow.py](file:///C:/Users/illia/Documents/DDA%20PF/FlowAI/flowai/ui_workflow.py) копіює довільні ключі варіанта, тож нові поля проходять без правок; переконатися тестом;
-- опційне зміцнення: фільтр словника станів у `normalize`-шляху `ui_project_spec.tasks` — не обов'язковий для запуску, але робить контракт незалежним від дисципліни промптів.
+- Check Photoshop 2022 and COM before the first Concept Executor (section 6).
+- `find_variants` in [ui_workflow.py](../../../flowai/ui_workflow.py) copies arbitrary variant keys. Cover the new fields with a test.
+- Optional improvement. Filter the state vocabulary when normalizing `ui_project_spec.tasks` in the `normalize` path. This makes the contract independent of prompt compliance.

@@ -1,7 +1,7 @@
-"""Ціна одного сканування робочих тек.
+"""Cost of one workspace scan.
 
-Сторож працює в головному потоці Qt і повторюється кілька разів на секунду.
-Кожен зайвий обхід дерева — це відібраний у інтерфейсу час.
+The watcher runs on the main Qt thread several times per second.
+Every redundant tree traversal takes time away from the UI.
 """
 
 from __future__ import annotations
@@ -78,7 +78,7 @@ def test_one_rescan_walks_every_directory_once(
 
     directories = {root, root / "artifacts", root / "artifacts" / "qa", root / "tools"}
     assert len(visited) == len(directories), (
-        f"дерево обійдено {len(visited)} разів замість {len(directories)}: "
-        "сканування дублюється"
+        f"visited {len(visited)} directories instead of {len(directories)}: "
+        "duplicate scan"
     )
     watcher.stop()

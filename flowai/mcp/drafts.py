@@ -20,7 +20,7 @@ class DraftStore:
     def create(self, name: str, workspace: str = "") -> str:
         draft_id = uuid4().hex
         self._drafts[draft_id] = Workflow(
-            name=name or "Новий Flow", workspace=workspace
+            name=name or "New Flow", workspace=workspace
         )
         return draft_id
 
@@ -34,7 +34,7 @@ class DraftStore:
 
     def get(self, draft_id: str) -> Workflow:
         if draft_id not in self._drafts:
-            raise ValueError(f"Чернетка {draft_id} не знайдена")
+            raise ValueError(f"Draft {draft_id} not found")
         return self._drafts[draft_id]
 
     def drop(self, draft_id: str) -> None:
@@ -54,7 +54,7 @@ class DraftStore:
         unknown = set(values) - allowed
         if unknown:
             raise ValueError(
-                "Невідомі поля Flow: " + ", ".join(sorted(unknown))
+                "Unknown Flow fields: " + ", ".join(sorted(unknown))
             )
         if "name" in values:
             workflow.name = str(values["name"]).strip() or workflow.name
@@ -63,13 +63,13 @@ class DraftStore:
         if "additional_folders" in values:
             folders = values["additional_folders"]
             if not isinstance(folders, list):
-                raise ValueError("additional_folders має бути списком шляхів")
+                raise ValueError("additional_folders must be a list of paths")
             workflow.additional_folders = [str(item) for item in folders]
         if "grill_summary" in values:
             workflow.grill_summary = str(values["grill_summary"])
 
     def set_node_title(self, draft_id: str, node_id: str, title: str) -> None:
-        self.get(draft_id).node(node_id).title = title.strip() or "Блок"
+        self.get(draft_id).node(node_id).title = title.strip() or "Node"
 
     def set_node_position(
         self, draft_id: str, node_id: str, x: float, y: float
@@ -84,7 +84,7 @@ class DraftStore:
         unknown = set(values) - set(node.config)
         if unknown:
             raise ValueError(
-                f"У блока «{node.title}» немає полів: "
+                f"Node “{node.title}” has no fields named: "
                 f"{', '.join(sorted(unknown))}"
             )
         node.config.update(values)
@@ -93,7 +93,7 @@ class DraftStore:
         workflow = self.get(draft_id)
         node = workflow.node(node_id)
         if node.kind != "tasks_manager":
-            raise ValueError("Завдання можна задати лише блоку Tasks Manager")
+            raise ValueError("Only a Tasks Manager node can have a task list")
         node.config["tasks"] = [new_managed_task(prompt) for prompt in prompts]
 
     def remove_node(self, draft_id: str, node_id: str) -> None:
@@ -127,7 +127,7 @@ class DraftStore:
         unknown = set(values) - allowed
         if unknown:
             raise ValueError(
-                "Невідомі поля зв'язку: " + ", ".join(sorted(unknown))
+                "Unknown edge fields: " + ", ".join(sorted(unknown))
             )
         for name, value in values.items():
             setattr(edge, name, str(value))
@@ -140,7 +140,7 @@ class DraftStore:
         normalized: list[dict[str, float]] = []
         for point in points:
             if not isinstance(point, dict) or "x" not in point or "y" not in point:
-                raise ValueError("Кожна точка маршруту повинна мати x та y")
+                raise ValueError("Each routing point must have x and y coordinates")
             normalized.append({"x": float(point["x"]), "y": float(point["y"])})
         edge.control_points = normalized
 
@@ -209,13 +209,9 @@ class DraftStore:
         workflow = self.get(draft_id)
         errors = workflow.validate()
         if errors:
-            raise ValueError("Flow не валідний:\n" + "\n".join(errors))
-        target = Path(path).expanduser()
-        if not target.name.endswith(".flowai.json"):
-            target = target.with_suffix(".flowai.json")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        save_workflow(workflow, target)
-        return str(target)
+            raise ValueError("Invalid Flow:\n" + "\n".join(errors))
+        # Match the editor. A user suffix such as ".v2" is part of the name.
+        return str(save_workflow(workflow, Path(path).expanduser()))
 
     @staticmethod
     def read(path: str) -> dict[str, Any]:
@@ -226,4 +222,4 @@ class DraftStore:
         for edge in workflow.edges:
             if edge.id == edge_id:
                 return edge
-        raise ValueError(f"Зв'язок {edge_id} не знайдено")
+        raise ValueError(f"Edge {edge_id} not found")

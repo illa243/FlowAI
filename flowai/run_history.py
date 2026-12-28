@@ -2,12 +2,11 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import UTC, datetime
-from hashlib import sha256
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .runtime_state import atomic_write_json
+from .runtime_state import atomic_write_json, file_sha256
 
 if TYPE_CHECKING:
     from .engine import RunCheckpoint
@@ -25,8 +24,7 @@ def save_checkpoint(
     project_path: Path | None,
     request: dict[str, Any],
 ) -> Path:
-    """Зберегти стан планувальника для продовження після перезапуску."""
-    directory.mkdir(parents=True, exist_ok=True)
+    """Save the scheduler state so the run can resume after a restart."""
     target = directory / CHECKPOINT_FILE
     atomic_write_json(
         target,
@@ -35,12 +33,13 @@ def save_checkpoint(
             "request": request,
             "checkpoint": checkpoint.to_dict(),
         },
+        compact=True,
     )
     return target
 
 
 def load_checkpoint(
-    directory: Path,
+    directory: Path, *, project_path: Path | None = None,
 ) -> tuple[RunCheckpoint, dict[str, Any]] | None:
     from .engine import RunCheckpoint
 
@@ -52,21 +51,49 @@ def load_checkpoint(
         return None
     if not isinstance(payload, dict):
         return None
+    if project_path is not None and Path(str(payload.get("project_path", ""))) != project_path:
+        return None
     state = payload.get("checkpoint")
-    if not isinstance(state, dict):
+    if not isinstance(state, dict) or not state:
+        return None
+    try:
+        checkpoint = RunCheckpoint.from_dict(state)
+    except (ValueError, TypeError, OverflowError):
+        LOGGER.warning("Invalid checkpoint in %s", directory)
         return None
     request = payload.get("request")
-    return RunCheckpoint.from_dict(state), (
+    return checkpoint, (
         request if isinstance(request, dict) else {}
     )
 
 
 def clear_checkpoint(directory: Path) -> None:
-    """Прибрати чекпоінт після завершення або скасування запуску."""
+    """Remove the checkpoint after the run finishes or is canceled."""
     (directory / CHECKPOINT_FILE).unlink(missing_ok=True)
 
 
-def recover_checkpoint_from_run_log(path: Path) -> RunCheckpoint | None:
+def read_run_events(path: Path) -> list[dict[str, Any]] | None:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    events = payload.get("events") if isinstance(payload, dict) else None
+    if not isinstance(events, list):
+        return None
+    result = []
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        # Old logs embedded a growing full snapshot in every boundary event.
+        if event.get("type") == "checkpoint_updated":
+            event.pop("checkpoint", None)
+        result.append(event)
+    return result
+
+
+def recover_checkpoint_from_run_log(
+    path: Path, *, project_path: Path | None = None,
+) -> RunCheckpoint | None:
     """Recover the last safe scheduler state, including legacy event-only logs."""
     from .engine import RunCheckpoint
 
@@ -76,14 +103,19 @@ def recover_checkpoint_from_run_log(path: Path) -> RunCheckpoint | None:
         return None
     if not isinstance(payload, dict):
         return None
+    saved_project = payload.get("project_path")
+    if project_path and saved_project and Path(str(saved_project)) != project_path:
+        return None
     raw_checkpoint = payload.get("checkpoint")
     if isinstance(raw_checkpoint, dict):
-        checkpoint = RunCheckpoint.from_dict(raw_checkpoint)
+        try:
+            checkpoint = RunCheckpoint.from_dict(raw_checkpoint)
+        except (ValueError, TypeError, OverflowError):
+            return None
         events = payload.get("events")
         if (
             checkpoint.run_state == "failed"
             and not checkpoint.active_node_id
-            and not checkpoint.queue
             and isinstance(events, list)
         ):
             failed_index = next(
@@ -114,7 +146,8 @@ def recover_checkpoint_from_run_log(path: Path) -> RunCheckpoint | None:
                     checkpoint.active_node_id = failed_id
                     checkpoint.active_inputs = inputs
                     checkpoint.pending_inputs[failed_id] = dict(inputs)
-                    checkpoint.queue = [failed_id]
+                    if failed_id not in checkpoint.queue:
+                        checkpoint.queue.insert(0, failed_id)
                     checkpoint.active_operation = {
                         "node_id": failed_id,
                         "node_title": str(started.get("node_title") or ""),
@@ -123,7 +156,7 @@ def recover_checkpoint_from_run_log(path: Path) -> RunCheckpoint | None:
                         "recovered_after_failure": True,
                     }
                     checkpoint.run_state = "stopped_resumable"
-                    checkpoint.saved_at = datetime.now(UTC).isoformat()
+                    checkpoint.saved_at = datetime.now(timezone.utc).isoformat()
         return checkpoint
 
     events = payload.get("events")
@@ -222,7 +255,7 @@ def recover_checkpoint_from_run_log(path: Path) -> RunCheckpoint | None:
         checkpoint.queue = [last_active_id]
         checkpoint.pending_inputs[last_active_id] = dict(last_active_inputs)
         checkpoint.run_state = "stopped_resumable"
-    checkpoint.saved_at = datetime.now(UTC).isoformat()
+    checkpoint.saved_at = datetime.now(timezone.utc).isoformat()
     return checkpoint
 
 
@@ -235,7 +268,7 @@ def create_diagnostic_snapshot(
 ) -> Path:
     """Record hashes and provenance without copying or deleting user artifacts."""
     root = workspace.resolve()
-    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
     target = root / ".flowai" / "runtime" / "diagnostics" / stamp / "manifest.json"
     candidates = [
         run_directory / RUN_FILE,
@@ -249,13 +282,7 @@ def create_diagnostic_snapshot(
         try:
             resolved = path.resolve()
             stat = resolved.stat()
-        except OSError:
-            continue
-        digest = sha256()
-        try:
-            with resolved.open("rb") as stream:
-                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                    digest.update(chunk)
+            digest = file_sha256(resolved)
         except OSError:
             continue
         files.append(
@@ -263,13 +290,13 @@ def create_diagnostic_snapshot(
                 "path": str(resolved),
                 "size_bytes": stat.st_size,
                 "mtime_ns": stat.st_mtime_ns,
-                "sha256": digest.hexdigest().upper(),
+                "sha256": digest,
             }
         )
     atomic_write_json(
         target,
         {
-            "created_at": datetime.now(UTC).isoformat(),
+            "created_at": datetime.now(timezone.utc).isoformat(),
             "workspace": str(root),
             "project_path": str(project_path.resolve()) if project_path else "",
             "run_directory": str(run_directory.resolve()),
@@ -280,29 +307,24 @@ def create_diagnostic_snapshot(
 
 
 def find_pending_run(project_path: Path) -> Path | None:
-    """Знайти найновіший запуск проєкту, що чекає на користувача."""
-    runs = project_path.resolve().parent / "runs"
+    """Find the latest project run awaiting user input."""
+    wanted = project_path.resolve()
+    runs = wanted.parent / "runs"
     if not runs.is_dir():
         return None
-    wanted = str(project_path.resolve())
     for directory in sorted(
         runs.iterdir(), key=lambda item: item.name, reverse=True
     ):
         if not directory.is_dir():
             continue
-        try:
-            payload = json.loads(
-                (directory / CHECKPOINT_FILE).read_text(encoding="utf-8")
-            )
-        except (OSError, ValueError):
-            continue
-        if str(payload.get("project_path", "")) == wanted:
+        state = load_checkpoint(directory, project_path=wanted)
+        if state is not None and state[0].run_state != "finished":
             return directory
     return None
 
 
 def load_runs(directory: Path, limit: int = MAX_RUNS) -> list[list[dict[str, Any]]]:
-    """Прочитати збережені запуски, найновіші першими."""
+    """Read saved runs, newest first."""
     if not directory.is_dir():
         return []
     files = sorted(
@@ -312,12 +334,9 @@ def load_runs(directory: Path, limit: int = MAX_RUNS) -> list[list[dict[str, Any
     )
     runs: list[list[dict[str, Any]]] = []
     for path in files[:limit]:
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            LOGGER.warning("Не вдалося прочитати журнал запуску %s", path)
+        events = read_run_events(path)
+        if events is None:
+            LOGGER.warning("Could not read run log %s", path)
             continue
-        events = payload.get("events")
-        if isinstance(events, list):
-            runs.append([item for item in events if isinstance(item, dict)])
+        runs.append(events)
     return runs

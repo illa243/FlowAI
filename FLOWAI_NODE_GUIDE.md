@@ -1,81 +1,64 @@
-# FlowAI: довідник зі складання Flow для AI
+# FlowAI node and edge reference
 
-Цей файл є короткою технічною специфікацією для AI-агента або розробника, який
-створює чи редагує `*.flowai.json`. Докладний опис інтерфейсу міститься у
-[`DOCUMENTATION.md`](DOCUMENTATION.md), а готовий базовий приклад — у
-[`examples/review_loop.flowai.json`](examples/review_loop.flowai.json).
+Use this specification to create or edit `*.flowai.json` files for FlowAI
+0.4.0, format 2. The [user guide](DOCUMENTATION.md) describes the desktop
+interface. The [basic QA loop](examples/review_loop.flowai.json) is a
+complete example with six of the eight node types.
 
-Звірено з кодом 3 вересня 2026 року: пакет 0.4.0, формат 2, вісім типів нод.
+## Routing rules
 
-## Головні правила
+1. Set `format_version` to `2`. Give every node and edge a unique, nonempty ID.
+2. Ordinary nodes have an `out` port. Result has `true`, `false` and
+   `exhausted`. Tasks Manager has `next` and `done`. Work Reviewer has no ports.
+3. A cycle must pass through Result. Return rejected work on `false`, complete
+   the current task on `true` or record the failure and advance on `exhausted`.
+   The last two back edges return to Tasks Manager.
+4. **QA is a required gate.** Put Task Reviewer upstream of every Result.
+   If work requires review, use `Executor → Task Reviewer → Result`.
+   Only the accepted `true` branch can release that work to the next stage.
+   A second edge directly from the executor to a later stage would bypass QA.
+5. Connect each Tasks Manager's `next` output and return a Result's `true`
+   output to it. Give each static task a prompt, or use `input_once` for an
+   approved upstream plan.
+6. Add at most one Work Reviewer. Leave it disconnected from the graph.
+7. To use the previous node's prompt, set `prompt_source: "input"` on the
+   receiving agent and send the value to `prompt`.
+8. Task Reviewer returns structured JSON with `verdict`, `score`, `reason`,
+   `must_fix`, `issues` and `checks`. Include `candidate_path` for a file.
+9. Avoid unnecessary parallel edges. Separate input packets can schedule
+   separate passes through the receiving node.
+10. Give each Flow its own project directory. Store its new files, scripts,
+    reports, temporary data and artifacts inside that directory. Treat other
+    directories as read-only inputs.
 
-1. Поточний `format_version` — `2`.
-2. Ідентифікатори нод і зв’язків мають бути непорожніми та унікальними.
-3. Звичайна нода має вихід `out`; `Result` має `true`, `false` і `exhausted`; `Tasks Manager`
-   має `next` і `done`; `Work Reviewer` не має портів.
-4. Зворотний зв’язок дозволений лише з `Result`:
-   - `Result: false` повертає невдалу роботу на переробку;
-   - `Result: true` повертається до `Tasks Manager`, щоб завершити поточне
-     завдання й отримати наступне.
-   - `Result: exhausted` повертається до `Tasks Manager`, щоб зафіксувати
-     невдачу активного завдання та перейти до наступного.
-5. Перед кожним `Result` у висхідному ланцюжку має бути `Task Reviewer`, інакше
-   `Result` не матиме надійного вердикту.
-6. **QA — обов’язковий шлюз, а не паралельна гілка.** Якщо результат ноди
-   перевіряє `Task Reviewer` або Visual QA, ця нода не може одночасно вести
-   напряму до `Result`, наступного виконавця, генератора чи іншого етапу. Єдиний
-   дозволений маршрут: `Виконавець/Generator → Task Reviewer/Visual QA → Result`,
-   а наступний етап запускається лише з прийнятої гілки `Result: true`. Зв’язок,
-   який дозволяє пройти далі в обхід перевірки, заборонений навіть тоді, коли
-   паралельний зв’язок із QA теж існує. Це правило не стосується службового
-   `Work Reviewer`, який взагалі не з’єднується з графом.
-7. `Tasks Manager` обов’язково повинен мати:
-   - хоча б одне завдання з непорожнім промптом;
-   - зв’язок із виходу `next`;
-   - вхідний зворотний зв’язок із `Result: true`.
-8. `Work Reviewer` — бічна службова нода. Її не можна з’єднувати лініями, і у
-   Flow може бути лише один такий блок.
-9. Якщо агент має виконувати промпт попередньої ноди, встановіть
-   `prompt_source: "input"` і передайте значення у змінну `prompt`.
-10. Для структурованого рішення `Task Reviewer` використовуйте JSON із полями
-   `verdict`, `score`, `reason`, `must_fix` і, якщо потрібен файл,
-   `candidate_path`.
-11. Не додавайте паралельні гілки без необхідності: одна й та сама нода запускається
-    після кожного вхідного пакета, тому різні входи можуть спричинити окремі
-    проходи.
-12. **Один Flow — одна проєктна тека.** Усі нові файли, підтеки, тимчасові
-    матеріали, скрипти, звіти й фінальні артефакти дозволено створювати лише
-    всередині теки, де лежить відповідний `*.flowai.json`. Абсолютні шляхи та
-    додаткові папки поза нею є джерелами лише для читання. Не створюйте кілька
-    `*.flowai.json` поруч в одній спільній теці — кожен Flow має власну теку.
+## Project layout
 
-## Архітектура Flow-проєкту
-
-Рекомендована структура однакова для ручного запуску й AI-генерації:
+Use the same structure for manually created and AI-generated Flows.
 
 ```text
-Назва_проєкту/
-├── Назва_проєкту.flowai.json
-├── artifacts/   # фінальні й проміжні результати агентів
-├── tools/       # створені під час роботи скрипти та утиліти
-├── reports/     # окремі звіти, якщо вони не належать конкретному запуску
-└── runs/        # журнали, checkpoint і Work Reviewer кожного запуску
+MyProject/
+├── MyProject.flowai.json
+├── artifacts/   # intermediate and final outputs
+├── tools/       # scripts and utilities for this project
+├── reports/     # reports that span multiple runs
+└── runs/        # logs, checkpoints and reviews for individual runs
 ```
 
-- Проєктна тека є єдиним writable workspace.
-- `workspace`, `additional_folders` і однойменні поля нод описують зовнішні
-  джерела. Вони не є дозволеними місцями для нових результатів.
-- Якщо старий промпт містить зовнішній output path, перенесіть його логічну
-  структуру в `artifacts/` і поверніть фактичний шлях усередині проєкту.
-- Службові `.py`, маски, crop, тимчасові зображення та діагностика не повинні
-  з'являтися поруч із кодом FlowAI або у вихідних теках користувача.
+The directory containing a saved Flow is its write root. Legacy `workspace`
+values, `additional_folders` and the corresponding node fields describe
+external sources. If an old prompt requests an external output, reproduce
+its relevant structure under `artifacts/` and return the path actually used.
+Keep helper scripts, masks, crops and diagnostics out of the FlowAI installation
+and the source directories.
 
-## Мінімальна структура файла
+## File structure
+
+Start with this structure and add nodes and edges before validating it.
 
 ```json
 {
   "format_version": 2,
-  "name": "Назва Flow",
+  "name": "Example Flow",
   "workspace": "C:/optional/read-only/source/path",
   "additional_folders": [],
   "nodes": [],
@@ -83,11 +66,11 @@
 }
 ```
 
-Координати ноди зберігаються у `x` та `y`. Усі специфічні параметри лежать у
-`config`. Не видаляйте невідомі поля з наявного файла без причини: нові версії
-FlowAI можуть використовувати їх для стану або сумісності.
+Each node stores its position in `x` and `y` and its settings in `config`.
+Preserve unfamiliar fields when editing existing files. Other versions may
+use them for state or compatibility.
 
-## Контракт зв’язку
+## Edge contract
 
 ```json
 {
@@ -104,18 +87,24 @@ FlowAI можуть використовувати їх для стану або
 }
 ```
 
-- `source_port` — `out`, `true`, `false`, `exhausted`, `next` або `done` залежно від ноди.
-- `source_path` — що взяти з `NodeResult`: `$`, `text`, `data`,
-  `data.improved_prompt`, `data.retry_context` тощо.
-- `target_variable` — ім’я у `inputs` наступної ноди, наприклад `prompt`, `work`,
-  `review`, `criteria`, `attachments` або `input`.
-- `condition` — необов’язкова безпечна умова на кшталт
-  `source.status == "success"`.
-- `transform` — необов’язковий шаблон із `{{value}}`.
-- `control_points` — візуальні точки вигину; на логіку вони не впливають.
+| Field | Meaning |
+| --- | --- |
+| `source`, `target` | IDs of the sending and receiving nodes |
+| `source_port` | One of the sending node's available ports |
+| `source_path` | Value selected from NodeResult, such as `$`, `text`, `data`, `data.improved_prompt` or `data.retry_context` |
+| `target_variable` | Input name on the next node, such as `prompt`, `work`, `review`, `criteria`, `attachments` or `input` |
+| `condition` | Optional safe expression such as `source.status == "success"` |
+| `transform` | Optional template using `{{value}}` |
+| `label`, `control_points` | Caption and bend points. They affect only the drawing |
 
-Для agent node, яка має працювати за один раз проаналізованою бібліотекою
-референсів, використовуйте content-addressed cache:
+Map the smallest useful field. When connecting Tasks Manager to Prompt
+Reviewer, the full `data → input` mapping is useful because the reviewer
+recognizes the active task in the structured packet.
+
+### Reuse a verified reference analysis
+
+For an agent using a previously analyzed UI reference library, configure
+`reference_cache` on the **node**.
 
 ```json
 {
@@ -129,62 +118,48 @@ FlowAI можуть використовувати їх для стану або
 }
 ```
 
-На першій style-aware ноді runner перевіряє file-level SHA-256 і додає готовий
-analysis до інструкцій. Інші ноди з тим самим config використовують receipt у
-пам'яті runner: нового AI-аналізу всієї теки немає. Якщо склад або вміст
-бібліотеки змінився, нода переходить у `Pause · Attention` з типом
-`reference_analysis_attention`, доки manifest та analysis не будуть оновлені.
-Source directory завжди лишається read-only; усі outputs створюються у workspace.
+The first node using this configuration checks the source files and
+library SHA-256. The agent receives the path to the verified analysis.
+Other nodes with the same configuration reuse the runner's in-memory receipt.
+A change to the files or their contents raises `reference_analysis_attention`
+and pauses the Flow. Update the manifest and analysis before resuming.
+Keep the source folder read-only and write outputs under the project root.
 
-Якщо наступній ноді потрібне конкретне поле, передавайте саме це поле. Передача
-всього `data` у змінну `input` зручна для `Tasks Manager → Prompt Reviewer`, бо
-Prompt Reviewer розпізнає активне завдання у структурованому пакеті.
-
-## Типи нод
+## Node types
 
 ### Entry prompt (`entry`)
 
-Призначення: одноразове джерело загального завдання, початкового JSON і спільних
-вкладень.
+Provide initial `text`, structured `json` and any shared `attachments` once.
+Use `out` to send `text → prompt` to an agent with `prompt_source: "input"`,
+or send the whole packet using `data → input`.
 
-Параметри:
-
-- `text` — основний текст завдання;
-- `json` — структуровані початкові дані;
-- `attachments` — файли та картинки.
-
-Типовий вихід: `out`. Для агента передавайте `text → prompt`, якщо у нього
-`prompt_source: "input"`, або `data → input`, якщо потрібен увесь пакет.
-
-Не ставте `Entry prompt` перед `Tasks Manager`, якщо кожне завдання менеджера вже
-містить повний промпт. У такому Flow початковою нодою є сам `Tasks Manager`.
+When a static Tasks Manager already has self-contained task prompts, start
+the Flow at that manager. An Entry prompt is optional in this case.
 
 ### Tasks Manager (`tasks_manager`)
 
-Призначення: послідовна черга незалежних завдань. Менеджер видає одне завдання,
-очікує успішний `Result: true`, ставить галочку й лише тоді переходить до
-наступного.
-
-Параметри:
+The manager issues one task at a time. It waits for a successful result or a
+connected exhaustion route before advancing. Each task has a stable ID, a
+prompt and optional attachments.
 
 ```json
 {
   "tasks": [
     {
       "id": "stable-unique-task-id",
-      "prompt": "Перше завдання з чітким очікуваним результатом",
+      "prompt": "Identify the labeled objects and save their bounds in artifacts/bounds.json.",
       "attachments": ["C:/absolute/path/reference.png"]
     },
     {
       "id": "another-unique-task-id",
-      "prompt": "Друге завдання",
+      "prompt": "Verify the bounds and save the annotated preview in artifacts/preview.png.",
       "attachments": []
     }
   ]
 }
 ```
 
-Для плану, який створює попередня нода, використовуйте:
+For tasks generated by an earlier node, use these settings.
 
 ```json
 {
@@ -193,29 +168,25 @@ Prompt Reviewer розпізнає активне завдання у струк
 }
 ```
 
-На першому проході менеджер знаходить `approved_plan` або `ui_project_spec.tasks`
-у входах, нормалізує Tasks і зберігає plan snapshot та SHA-256 у checkpoint.
-Після PAUSE, retry або перезапуску вхід більше не перечитується: черга завжди
-відновлюється із замороженого snapshot. `plan_save_path` мусить залишатися
-всередині проєктної теки.
+On its first pass, the manager reads `approved_plan` or `ui_project_spec.tasks`
+from the inputs, normalizes the tasks and saves a snapshot and its SHA-256 in
+the checkpoint. Pause, retry and restart restore the snapshot instead of
+reading the upstream plan again. Keep `plan_save_path` inside the project.
 
-Виходи:
-
-- синій `next` — активне завдання; спрацьовує, поки у черзі є невиконані задачі;
-- зелений `done` — підсумок черги; спрацьовує після завершення всіх задач.
-
-Пакет `next.data` містить:
+**NEXT** (blue) emits the active task. **DONE** (green) emits a queue summary
+when no tasks remain. The following packet illustrates `next.data` for a
+second task after the first one was accepted.
 
 ```json
 {
   "branch": "next",
-  "prompt": "Текст активного завдання",
+  "prompt": "Verify the bounds",
   "task": {
     "id": "task-id",
-    "index": 0,
-    "number": 1,
-    "title": "Перша непорожня строка промпту",
-    "prompt": "Текст активного завдання",
+    "index": 1,
+    "number": 2,
+    "title": "Verify the bounds",
+    "prompt": "Verify the bounds",
     "attachments": []
   },
   "attachments": [],
@@ -231,45 +202,37 @@ Prompt Reviewer розпізнає активне завдання у струк
     "candidate_path": "C:/project/artifacts/review-board.png"
   },
   "tasks": [],
-  "completed_count": 0,
+  "completed_count": 1,
   "task_count": 2
 }
 ```
 
-Вкладення активного завдання автоматично додаються до всіх агентів прямого
-ланцюжка до `Result`. Через `Result` вони не переносяться до іншого циклу.
+Task attachments travel to agents on the direct route up to Result. They
+do not automatically carry over into a different loop.
 
-`previous_task_transition` з'являється, починаючи з другого завдання, лише після
-фактичного `Result TRUE` попереднього task. Це trusted receipt рушія, який
-зберігається в checkpoint під ключем `manager_id:task_id`. Для Result із ручним
-підтвердженням квитанція створюється тільки після натискання «Продовжити»;
-закриття діалогу, PAUSE, STOP, незавершений GrillMe, FALSE та EXHAUSTED не
-створюють approval receipt. Старі checkpoint мігруються ідемпотентно з історії
-вже завершених `Result TRUE`.
+The engine creates `previous_task_transition` only after the previous task
+finishes through a real Result TRUE. It stores this trusted receipt under
+`manager_id:task_id` in the checkpoint. For manual confirmation, issuance
+waits for **Continue**. Closing a dialog, pausing, stopping, an unfinished
+GrillMe interview, FALSE and EXHAUSTED cannot grant approval. Older
+checkpoints can reconstruct receipts from completed TRUE events idempotently.
 
-Prompt Reviewer, Executor і Task Reviewer отримують цю квитанцію в окремому
-розділі системних інструкцій `Підтверджений перехід Flow`. Налаштований
-`transition_adapter` атомарно синхронізує предметний `progress.json` разом із
-receipt; агентам заборонено вручну міняти status/checkpoint. Під час відкриття
-Flow reconciliation ідемпотентно повторює adapter для старих receipts. Receipt
-не замінює QA активного завдання.
+Prompt Reviewer, Task Executor and Task Reviewer receive the receipt in a
+**Confirmed Flow transition** section. A configured `transition_adapter`
+merges the transition into a project file such as `progress.json` atomically.
+On open, reconciliation can safely replay saved receipts. Agents must leave
+status and checkpoints to the engine. QA must still check the current task.
 
-На картці менеджера:
-
-- сіра крапка — завдання ще не почалося;
-- синій рухомий індикатор — завдання зараз проходить наступний ланцюжок;
-- зелена галочка — `Result: true` повернув успішне завершення.
-
-Вихід `done` можна не підключати: після спорожнення черги Flow завершиться, коли
-не залишиться інших запланованих нод. Підключайте його до окремого фінального
-ланцюжка, якщо потрібне зведення або звіт.
+The manager card uses a gray dot for a pending task, a moving blue indicator
+for the active task, a green check for acceptance and a red cross for failure.
+Leave `done` disconnected to finish when the scheduler has no more work,
+or connect it to a final report stage. Inspect failed tasks before declaring
+the entire run successful.
 
 ### Prompt Reviewer (`prompt_reviewer`)
 
-Призначення: переписати сирий промпт у точний, повний і перевірюваний контракт
-для виконавця. Бачить опис подальшого ланцюжка.
-
-Рекомендований формат відповіді:
+Refine the original request using the downstream graph. Return an executable,
+testable prompt with a short list of changes.
 
 ```json
 {
@@ -278,241 +241,197 @@ Flow reconciliation ідемпотентно повторює adapter для с�
 }
 ```
 
-Для `Tasks Manager` рекомендований зв’язок:
-
 ```text
 Tasks Manager.next: data → Prompt Reviewer: input
 ```
 
-Prompt Reviewer автоматично бере `task.prompt` або `data.prompt` як
-`entry_prompt`. Далі передавайте `data.improved_prompt → Task Executor: prompt`.
+The reviewer can derive `entry_prompt` from `task.prompt` or `data.prompt`.
+Send `data.improved_prompt → prompt` to Task Executor.
 
 ### Task Executor (`executor`)
 
-Призначення: виконати задачу й, за наявності зворотної гілки, виправити результат.
+Set `prompt_source: "input"` and supply `prompt`. Use `workspace-write`
+when the task creates files. Use `thread` to refine work in one thread or
+`task_thread` to isolate consecutive tasks. Check the project directory
+before starting.
 
-Рекомендовані налаштування:
-
-- `prompt_source: "input"`;
-- початковий промпт у змінній `prompt`;
-- `memory: "thread"`, коли той самий агент має допрацьовувати свою роботу;
-- `sandbox: "workspace-write"`, якщо треба створювати або змінювати файли;
-- `workspace` або робоча папка Flow мають вказувати на потрібний проєкт.
-
-Для повторної переробки передавайте
-`Result.false: data.retry_context → Task Executor: prompt`. У цьому пакеті є
-конкретні `must_fix`, причина та шлях до перевіреного кандидата.
+Send `Result.false: data.retry_context → Task Executor: prompt` on revision.
+The packet carries specific `must_fix` items, the reason for rejection and
+the candidate path.
 
 ### Task Reviewer (`task_reviewer`)
 
-Призначення: незалежно перевірити роботу виконавця за критеріями завдання.
-
-Рекомендований формат відповіді:
+Check the work independently against the task. Send the executor output to
+`work` and the original or refined task to `criteria`. A structured packet
+can also arrive as `input`. With `sandbox: "read-only"` the reviewer can
+return its verdict through the graph while leaving files unchanged.
 
 ```json
 {
   "verdict": true,
   "score": 100,
   "candidate_path": "C:/absolute/path/result.png",
-  "reason": "Чому робота прийнята або відхилена",
+  "reason": "All required layers and exports are present.",
   "must_fix": [],
   "issues": [],
   "checks": []
 }
 ```
 
-Звичайні входи:
+New reviewers default to `strict_review_contract: true`, `pass_threshold: 80`
+and `qa_correction_attempts: 1`. Require a boolean verdict and an integer
+score from 0 through 100. TRUE requires a score at or above the threshold,
+empty `must_fix`, no failed checks and no blocking issues. FALSE requires an
+issue or `system_error`. Older `reason` and `must_fix` feedback is normalized
+for compatibility.
 
-- результат виконавця `→ work`;
-- початкове або покращене завдання `→ criteria`;
-- за потреби структурований пакет `→ input`.
+An issue blocks acceptance if either condition holds.
 
-`sandbox: "read-only"` означає, що рев’ювер не змінює файли, але його текстовий
-JSON-вердикт усе одно передається наступній ноді через Flow. Read-only обмежує
-файлові операції агента, а не обмін даними між блоками.
+- Its severity is `blocking`, `blocker`, `critical` or `error`.
+- Its category is `missing_requirement`, `technical_blocker` or
+  `visual_mismatch`, even at severity `warning` or `info`.
 
-Нові ноди мають `strict_review_contract: true`, `pass_threshold: 80` та
-`qa_correction_attempts: 1`. `verdict` має бути boolean, `score` — цілим 0–100.
-TRUE дозволено лише за оцінки не нижче порога, без `must_fix`, failed checks
-і blocking issues. FALSE потребує issue або `system_error`; старі
-`reason`/`must_fix` нормалізуються для сумісності.
-
-Issue є блокувальним за severity `blocking|blocker|critical|error` **або** за
-category `missing_requirement|technical_blocker|visual_mismatch`. Ці категорії
-блокують приймання навіть із `severity: "warning"` чи `"info"`. Не змінюйте
-категорію реального дефекту лише заради TRUE. Необов'язкову пораду можна
-описати в `reason`, якщо вона не є порушенням вимог.
-
-Після вичерпання виправлень JSON Runner створює `invalid_qa_contract`,
-зберігаючи поточну QA-ноду й її входи в checkpoint. UI показує помилки та
-фрагмент відповіді. **Повторити QA** надсилає `retry_task` із поясненням,
-а не приймає некоректний verdict. X/Esc зберігає паузу; **Зупинити Flow**
-залишає прогрес для продовження.
+Keep genuine requirements in their original category. Put optional advice
+in `reason`. If JSON repair fails, `invalid_qa_contract` saves the current
+reviewer and inputs in the checkpoint. The UI shows errors and an excerpt.
+**Retry QA** sends `retry_task` with an explanation. Closing the window or
+pressing Esc keeps the Flow paused. **Stop Flow** preserves resumable progress.
 
 ### Result (`result`)
 
-Призначення: прочитати вердикт `Task Reviewer`, вибрати `true` або `false`,
-зберегти прийнятий результат і керувати лімітами циклу.
+Consume the Task Reviewer's verdict, save an accepted result when requested,
+and route execution according to the branch limits.
 
-Параметри:
+| Setting | Behavior |
+| --- | --- |
+| `template`, `save_path` | Render the final text and optionally write it on TRUE |
+| `true_limit`, `false_limit` | Allowed passes on each branch. Defaults are 1 and 3 |
+| `task_attempt_limit` | Attempts per task before a connected EXHAUSTED route fires. Default 2 |
+| `wait_for_confirmation` | Wait for a user decision before proceeding |
+| `confirmation_mode` | `standard`, `plan_approval`, `variant_selection` or `asset_approval` |
+| `confirmation_ports` | Outputs requiring manual confirmation. Defaults to TRUE and FALSE |
+| `final_task_result` | Allow this Result to complete the active task and issue a transition receipt |
+| `retry_guard_enabled`, `retry_guard_threshold` | Pause on repeated stable defect IDs or the return of a fixed defect |
+| `retry_contract_enabled` | Track failed checks, protected passes, editable files and regions, and hashes of immutable files |
+| `transition_adapter` | Atomically update a domain-specific state file after TRUE |
+| `learning_enabled` | Add QA and user feedback to the project's local learning files |
 
-- `template` — текст фінального результату;
-- `save_path` — необов’язковий файл для гілки `true`;
-- `true_limit` — кількість дозволених проходів `true`;
-- `false_limit` — кількість дозволених проходів `false`;
-- `task_attempt_limit` — спроби одного завдання до виходу `EXHAUSTED`;
-- `wait_for_confirmation` — пауза перед переходом для ручного огляду файлів.
-- `confirmation_mode` — `standard`, `plan_approval`, `variant_selection` або
-  `asset_approval`;
-- `confirmation_ports` — порти, на яких потрібне ручне підтвердження;
-- `final_task_result` — лише такий Result створює trusted receipt і завершує
-  активний task;
-- `retry_guard_enabled` / `retry_guard_threshold` — PAUSE при повторному
-  stable `defect_id` або регресії score;
-- `retry_contract_enabled` — зберігати failed checks, protected PASS, editable
-  files/regions та immutable SHA-256 для цільового retry;
-- `transition_adapter` — declarative `json_merge` для атомарного предметного
-  state patch після TRUE. Точні маркери `{state.<field>}` беруть типізоване
-  значення зі стану до merge, `{receipt.<field>}` — з trusted receipt;
-  `default_append_unique` і `task_append_unique` розділяють стандартні та
-  task-specific доповнення списків;
-- `learning_enabled` — додавати QA/user review у project-local learning.
+A `json_merge` adapter can refer to the pre-merge state with `{state.<field>}`
+and to the trusted receipt with `{receipt.<field>}`. Exact substitutions
+preserve value types. `default_append_unique` supplies common additions to
+lists and `task_append_unique` supplies per-task additions.
 
-`plan_approval` показує редагований JSON-план. `variant_selection` показує
-checkbox для V01–V04 і повертає `selected_variant_ids`, `selection_mode`, `note`
-та `approved_artifact_hash`. `asset_approval` дозволяє override лише для
-`visual_preference`; `technical_blocker`, `visual_mismatch` і
-`missing_requirement` треба виправити.
+Use `plan_approval` for editable JSON. The `variant_selection` dialog offers
+V01–V04 and returns `selected_variant_ids`, `selection_mode`, `note` and
+`approved_artifact_hash`. In `asset_approval`, the user may override only
+subjective `visual_preference` findings. Technical blockers, missing
+requirements and visual mismatches require correction.
 
-Для UI Flow ставте проміжним Result `final_task_result: false`, а Result після
-PSD QA — `true`. Тоді вибір концепту або Synthesis PNG не завершить task завчасно.
+In the UI example, intermediate Result nodes have `final_task_result: false`.
+Only the Result after PSD QA completes a task. Choosing a concept or approving
+a synthesis does not complete it prematurely.
 
-При з’єднанні `Result.true → Tasks Manager` ефективний ліміт `true` автоматично
-стає не меншим за кількість завдань. Це дає менеджеру завершити всю чергу навіть
-тоді, коли у Parameters залишено значення `1`.
-
-Типові маршрути:
-
-- `false → Task Executor` для виправлення;
-- `true → Tasks Manager` для наступного завдання;
-- `exhausted → Tasks Manager` після вичерпання бюджету активного завдання;
-- `true → фінальна нода` у звичайному одноразовому Flow.
-
-Жовтий вихід `EXHAUSTED` спрацьовує, коли активне завдання вичерпало
-`task_attempt_limit` (типово 2). Завдання отримує статус `failed`, а менеджер
-автоматично переходить до наступного. Без ребра `EXHAUSTED` лишається діалог
-додавання спроб.
+- Route `false` back to Task Executor for corrections.
+- Route `true` to Tasks Manager for the next task or to a final stage for a
+  one-off Flow. A manager connection raises the effective TRUE limit to at
+  least the queue length even if Parameters shows 1.
+- Optionally connect the yellow `exhausted` output to Tasks Manager. At the
+  task attempt limit the manager records `failed` and advances. Without
+  this edge the user can add attempts through the limits dialog.
 
 ### Calibration Stop (`calibrator`)
 
-**Колір:** `#E11D48`. **Входи:** лише вихід FALSE блока Result.
-**Вихід:** `out`, який з'єднується з Executor і передає `data.retry_context`
-у його змінну `prompt`. Пряме ребро Result.FALSE → Executor у такому маршруті
-не допускається.
+The rose-colored node (`#E11D48`) accepts only Result's FALSE output.
+Connect its `out` port to an executor with `data.retry_context → prompt`.
+Do not place a direct FALSE edge to the executor alongside this path.
 
-Після K-го відхилення аналізує невдалий прохід перед повторним виконавцем.
-З `memory: fresh` аналіз працює в незалежному Codex-треді.
+The node analyzes a rejection once the configured count is reached. Use
+`memory: "fresh"` for an independent analysis thread.
 
-| Поле | Що робить |
-|---|---|
-| `false_threshold` | Після якого FALSE зупинятись. За замовчуванням 2 |
-| `auto_skip` | Повністю пропускає модель, звіт та intervention; за замовчуванням `false` |
-| `reviewed_nodes` | ID нод, для яких створюються окремі `node_reviews` і секції правок |
-| `skills` | Скіли, закріплені за нодою: `[{'name': ..., 'path': ...}]` |
-| `thread_source` | id ноди, чий тред продовжується; рушій заповнює сам |
+| Field | Meaning |
+| --- | --- |
+| `false_threshold` | Rejection at which to stop for analysis. Default 2 |
+| `auto_skip` | Bypass model call, report and intervention. Default false |
+| `reviewed_nodes` | Node IDs for individual `node_reviews` and edit sections |
+| `skills` | Pinned skill entries with `name` and `path` |
+| `thread_source` | Engine-supplied ID of the node whose thread is resumed |
 
-Повний опис — у [guides/calibration.md](guides/calibration.md).
+See the [calibration guide](guides/calibration.md) for review actions and
+what happens if you close the dialog.
 
 ### Work Reviewer (`work_reviewer`)
 
-Призначення: записати Markdown-протокол проходів і після завершення Flow оцінити
-якість роботи інших агентів.
+The engine records a Markdown activity log during execution and invokes the
+reviewer after the main route finishes. It has no ports. Set `monitor_all`
+to true or provide `monitored_nodes`. Set `report_path` or use the current
+run directory.
 
-Нода не має портів. Виберіть `monitor_all: true` або задайте `monitored_nodes`.
-Звіт пишеться у `report_path` або у папку поточного запуску.
+In [Game UI](examples/game_ui_workflow.flowai.json), this node acts as
+UI Knowledge Curator. Structured Result nodes update
+`learnings/ui_learnings.jsonl` and `learnings/ui_project_profile.md`. After
+the run, the curator can propose a diff under `learnings/skill-proposals/`.
+FlowAI leaves the global `modern-ui` skill unchanged.
 
-У шаблоні `examples/game_ui_workflow.flowai.json` Work Reviewer виконує роль
-UI Knowledge Curator. Структуровані Result одразу оновлюють
-`learnings/ui_learnings.jsonl` та `learnings/ui_project_profile.md`, а Curator
-після запуску аналізує протокол. Він може створити diff у
-`learnings/skill-proposals/`, але рушій ніколи не змінює global `modern-ui`
-автоматично.
+### Photoshop and four UI concepts
 
-### Photoshop і чотири UI-концепти
+Set `variant_contract_enabled: true` to require exactly V01–V04. The engine
+checks the PNGs and their hashes, a fresh `round_id` and preservation of
+`frozen_variants`. Set `enforce_project_outputs: true` to reject outputs
+declared outside the workspace.
 
-Executor із `variant_contract_enabled: true` повинен повернути рівно V01–V04.
-Рушій перевіряє існування PNG, фактичні SHA-256, новий `round_id` і незмінність
-`frozen_variants`. `enforce_project_outputs: true` відхиляє задекларовані файли
-поза workspace.
+Use `photoshop_preflight: true` for concept nodes that need Photoshop before
+their first turn. Use `photoshop_required: true` for PSD Builder. This also
+validates the actual candidate by reopening it in Photoshop. FlowAI runs
+COM/JSX without a console, stores scripts and validation reports under
+`.flowai/runtime/photoshop/`, and pauses for attention if Photoshop fails.
+An earlier report cannot validate the current candidate.
 
-Для PSD Builder використовуйте `photoshop_required: true`. FlowAI перевіряє
-наявність Photoshop, запускає COM/JSX без консолі, зберігає JSX та validation
-report у `.flowai/runtime/photoshop/` і повторно відкриває справжній PSD. Помилка
-Photoshop переводить Flow у `Pause · Attention`, не створюючи placeholder-файл.
+## Shared agent settings
 
-## Спільні параметри агентів
+Prompt Reviewer, Task Executor, Task Reviewer, Calibration Stop and Work
+Reviewer share these settings. Individual roles add their own instructions
+and execution rules.
 
-Спільні агентські поля доступні `Prompt Reviewer`, `Task Executor`,
-`Task Reviewer`, `Calibration Stop` і `Work Reviewer`; спеціалізовані блоки
-можуть додавати власні інструкції й особливості виконання:
+| Field | Purpose |
+| --- | --- |
+| `model` | Codex model ID. The picker refreshes from the local catalog and accepts a custom ID |
+| `reasoning_effort` | `none`, `low`, `medium`, `high`, `xhigh` or `max`. Check model support |
+| `instructions`, `instruction_files` | Persistent text and Markdown files included with each request |
+| `prompt`, `prompt_source` | Prompt template and choice of `template` or `input` |
+| `sandbox` | `read-only`, `workspace-write` or `full-access` |
+| `workspace`, `additional_folders` | Additional sources. The saved Flow's directory remains its write root |
+| `output_format`, `output_schema` | `text` or `json` and the expected JSON response structure |
+| `attachments` | Files attached to the node |
+| `retries` | Technical failures only. QA corrections and FALSE passes have separate counters |
+| `memory` | `thread` for reuse, `fresh` for each turn, `task_thread` to separate task IDs while retaining retry context |
+| `context_soft_limit` | Start a fresh task thread on a later retry if the context grew beyond the limit |
+| `prompt_cache_enabled`, `qa_cache_enabled` | Reuse results keyed by relevant prompts, schemas and input content |
+| `operation_policy` | Iteration budget, patience, minimum improvement and checkpoint interval |
+| `operation_intent_required` | Check target, files, metric and budget against the retry contract before an iterative Python command |
 
-- `model` — модель Codex;
-- `reasoning_effort` — `none`, `low`, `medium`, `high`, `xhigh` або `max`;
-- `instructions` — постійні інструкції, що додаються до кожного запиту ноди;
-- `instruction_files` — MD-файли постійних інструкцій;
-- `prompt` — шаблон запиту;
-- `prompt_source` — `template` або `input`;
-- `sandbox` — `read-only`, `workspace-write` або `full-access`;
-- `workspace` — додаткове джерело ноди; для збереженого Flow тека запису
-  залишається папкою його `.flowai.json`;
-- `additional_folders` — додаткові доступні папки;
-- `output_format` — `text` або `json`;
-- `output_schema` — схема очікуваної JSON-відповіді;
-- `attachments` — постійні вкладення ноди;
-- `retries` — повтори лише після технічної помилки, не після негативного рев’ю;
-- `memory` — `thread`, `fresh` або `task_thread`; останній ізолює контекст за
-  `task_id`, але зберігає потрібну історію retry поточного Task;
-- `context_soft_limit` — після перевищення контексту наступний retry отримує
-  чистий task thread;
-- `prompt_cache_enabled` / `qa_cache_enabled` — content-addressed cache за
-  prompt, schema та SHA-256 фактичних inputs;
-- `operation_policy` — max iterations, patience, min delta і checkpoint cadence;
-- `operation_intent_required` — перед ітеративним Python-скриптом перевірити
-  target check, outputs, metric і budget проти retry contract.
+The retired `timeout_seconds` option never limited SDK calls. Omit it.
+Use read-only for reviews and analysis. Give generators workspace-write
+for files in the project. Reserve full access for an explicit, reviewed need.
 
-`timeout_seconds` вилучено з конфігурації: він не обмежує час SDK-запиту.
-Не додавайте його в нові Flow. Повтори після технічної помилки, виправлення
-JSON QA та цикл FALSE мають різні лічильники й призначення.
+Instruction files must be readable `.md` or `.markdown` files. Use absolute
+paths or paths relative to the Flow. Avoid adding the same `SKILL.md` as both
+a pinned skill and a Markdown instruction. See [Deep research](guides/deep-research.md)
+for tool availability.
 
-`instruction_files` читаються відносно теки Flow або за абсолютним шляхом.
-Вони повинні існувати та мати формат `.md`/`.markdown`. Не дублюйте один
-`SKILL.md` одночасно в skills і MD-інструкціях. Підключення інструкцій не
-встановлює потрібні skill інструменти; для досліджень дивіться
-[Deep research](guides/deep-research.md).
+On Windows, the shared Codex launcher uses `CREATE_NO_WINDOW`,
+`STARTF_USESHOWWINDOW` and `SW_HIDE` for SDK startup, transport restart,
+login, logout and account or model queries. Stdio JSON-RPC, pause, stop and
+job-object cleanup continue to work without a separate console.
 
-На Windows усі внутрішні запуски Codex app-server — перший старт, транспортний
-restart, login, logout, читання акаунта та списку моделей — проходять через
-централізований launcher із `CREATE_NO_WINDOW`, `STARTF_USESHOWWINDOW` і
-`SW_HIDE`. Це прибирає спалах консолі `codex.exe`, не змінюючи stdio JSON-RPC,
-PAUSE, STOP або очищення дерева процесів через Job Object.
+## Recommended graphs
 
-Найменші необхідні права:
-
-- `read-only` — аналіз і QA без зміни файлів;
-- `workspace-write` — генерація та редагування у теці Flow-проєкту;
-- `full-access` — лише коли агенту справді потрібні дії поза дозволеними папками.
-
-## Рекомендовані схеми
-
-### Один результат із циклом виправлень
+### One output with a correction loop
 
 ```text
 Entry prompt → Prompt Reviewer → Task Executor → Task Reviewer → Result
                                         ▲                          │
                                         └──────── FALSE ───────────┘
 ```
-
-Ключові мапінги:
 
 ```text
 Entry.text → Prompt Reviewer: entry_prompt
@@ -522,18 +441,16 @@ Task Reviewer.data → Result: review
 Result.data.retry_context → Task Executor: prompt
 ```
 
-### Черга Tasks Manager
+### Tasks Manager queue
 
 ```text
 Tasks Manager.NEXT → Prompt Reviewer → Task Executor → Task Reviewer → Result
        ▲                                                          │
        └────────────────────── TRUE ───────────────────────────────┘
 
-Tasks Manager.DONE → необов’язкове зведення або завершення
-Result.FALSE       → Task Executor для виправлення поточного завдання
+Tasks Manager.DONE → optional summary or end
+Result.FALSE       → Task Executor to revise the current task
 ```
-
-Рекомендовані мапінги:
 
 ```text
 Tasks Manager.next.data → Prompt Reviewer: input
@@ -544,15 +461,12 @@ Result.false.data.retry_context → Task Executor: prompt
 Result.true.data → Tasks Manager: input
 ```
 
-Для критеріїв установіть `Task Reviewer.criteria_node` у ID Prompt Reviewer
-або Tasks Manager. Не додавайте окреме ребро менеджера до QA лише для критеріїв:
-воно може поставити QA в чергу до готовності роботи виконавця.
+Set `criteria_node` on Task Reviewer to the ID of Prompt Reviewer or Tasks
+Manager. A separate edge from the manager solely for criteria can schedule
+QA before the executor produces its result. Keep the same task active on
+FALSE. Use TRUE to signal acceptance to the manager.
 
-Повернення `Result.true` до менеджера є сигналом завершення активного завдання.
-Не повертайте до менеджера `false`: воно має залишити активним те саме завдання й
-піти на переробку.
-
-### Генерація файла з візуальним QA
+### File generation with visual QA
 
 ```text
 Entry/Tasks Manager → Generator → Visual QA (Task Reviewer) → Result
@@ -560,83 +474,63 @@ Entry/Tasks Manager → Generator → Visual QA (Task Reviewer) → Result
                            └────────── FALSE ─────────────┘
 ```
 
-Генератору потрібен `workspace-write`; Visual QA достатньо `read-only`. Передайте
-рев’юверу абсолютний `candidate_path` і референси як вкладення. На `false`
-поверніть структурований `retry_context`, а не лише фразу «перегенеруй».
+Give the generator workspace-write and Visual QA read-only access. Supply the
+absolute `candidate_path` and attach the references. On rejection, return a
+structured `retry_context` with the actual corrections.
 
-Цей ланцюжок є послідовним шлюзом приймання. Не створюйте паралельне ребро
-`Generator → Result` або `Generator → наступна нода`: воно запустить продовження
-до отримання QA-вердикту. Наступна робоча нода повинна отримувати прийнятий
-результат тільки через `Result.true`; неприйнятий результат повертається на
-переробку тільки через `Result.false`.
+A direct `Generator → Result` edge or an edge from Generator to a later
+stage can dispatch unreviewed work. Always route accepted work through
+`Result.true` and rejected work through `Result.false`.
 
-### Аудит виконання
+### Execution audit
 
-Додайте один `Work Reviewer`, увімкніть спостереження за всіма блоками й не
-з’єднуйте його з графом. Він запуститься як службовий аналізатор після основного
-маршруту.
+Add a single unconnected Work Reviewer and enable monitoring of all nodes
+to analyze the full execution at the end of the main route.
 
-## Контрольний список перед збереженням
+## Before saving
 
-- Усі `id` унікальні, усі `edge.source` та `edge.target` існують.
-- Порти відповідають типам вихідних нод.
-- У кожного `Result` є висхідний `Task Reviewer`.
-- У кожного Tasks Manager є `next` і повернення `Result.true`.
-- Кожне завдання Tasks Manager має промпт і стабільний унікальний `id`.
-- `prompt_source: "input"` має вхідну змінну `prompt`.
-- Генератори файлів мають `workspace-write` і правильну робочу папку.
-- QA-ноди отримують критерії, результат і потрібні референси.
-- Жодне ребро не дозволяє перейти від перевірюваної ноди до наступного етапу в
-  обхід `Task Reviewer/Visual QA → Result.true`.
-- `false_limit` достатній для циклу виправлень, але не безмежний.
-- Є лише один `Work Reviewer`, і він не має зв’язків.
-- `Workflow.validate()` не повертає помилок.
+- Check unique IDs, existing endpoints and valid source ports.
+- Confirm each Result has an upstream reviewer and each Tasks Manager has a
+  NEXT edge and a TRUE return. Use unique task IDs and complete prompts.
+- Supply `prompt` when using `prompt_source: "input"`.
+- Give file generators the correct project and workspace-write access.
+- Ensure QA receives criteria, work and references. Eliminate routes around QA.
+- Set a finite FALSE limit that allows useful revisions.
+- Leave at most one disconnected Work Reviewer.
+- Check that `Workflow.validate()` returns an empty list.
 
-## Геометрія зв'язків і перетини ліній
+## Edge geometry and line crossings
 
-Після побудови або редагування графа розташуйте блоки так, щоб лінії зв'язків
-не перетиналися. Це обов'язкова частина готового Flow, а не косметична правка.
+Treat legibility as part of the finished Flow.
 
-1. Спочатку розкладіть основний маршрут зліва направо за топологічним порядком.
-   Паралельні гілки ставте в окремих рядках, а блоки одного етапу переставляйте
-   по вертикалі, доки прямі зв'язки між сусідніми колонками не перетинаються.
-2. Зворотні цикли `Result.false` і `Result.true` прокладайте окремими зовнішніми
-   коридорами над або під графом. Не ведіть їх крізь блоки чи крізь середину
-   основного маршруту.
-3. Після `auto_layout` прочитайте координати нод і всіх ребер. Якщо автоматична
-   розкладка залишила перетини, скоригуйте координати через `set_node_position`
-   та задайте ребрам `control_points` через `set_edge_control_points`.
-4. Не накладайте різні ребра одне на одне на довгій ділянці. Для паралельних
-   маршрутів використовуйте окремі коридори з помітним відступом.
-5. Якщо повністю планарна схема неможлива, мінімізуйте загальну кількість
-   перетинів: згрупуйте їх у одному локальному місці й не допускайте, щоб ті
-   самі лінії перетиналися багато разів у різних частинах полотна.
-6. Перед збереженням ще раз перевірте, що лінії не проходять крізь блоки,
-   підписи не накладаються на вузли, а `control_points` утворюють короткий і
-   зрозумілий маршрут без зайвих вигинів.
+1. Arrange the main path left to right in topological order. Keep parallel
+   branches on separate rows and reorder nodes vertically to remove crossings.
+2. Route FALSE and TRUE loops separately above or below the main path.
+   Keep return edges clear of nodes and the middle of the graph.
+3. After `auto_layout`, inspect all coordinates. Use `set_node_position` and
+   `set_edge_control_points` to correct remaining crossings.
+4. Leave visible space between parallel routes. Avoid long overlapping lines.
+5. If crossings are unavoidable, group them in a small area. Never let the
+   same two edges cross repeatedly across the canvas.
+6. Verify that edges clear the cards, labels remain readable and
+   `control_points` create short paths without unnecessary bends.
 
-## Поради AI, який редагує готовий Flow
+## Editing an existing Flow
 
-1. Спочатку прочитайте весь JSON і визначте роль кожної ноди за `kind`, а не лише
-   за довільною `title`.
-2. Збережіть існуючі `id`, координати й `control_points`, якщо не перебудовуєте
-   граф навмисно.
-3. Міняйте інструкції конкретної ноди відповідно до її ролі; не дублюйте весь
-   промпт в усіх агентах.
-4. Передавайте файли через `attachments`, а їхні шляхи й висновки — через дані
-   зв’язків. Не покладайтеся лише на згадку файла у тексті.
-5. Для кожної задачі сформулюйте перевірюваний результат: шлях файла, формат,
-   критерії прийняття й те, що змінювати заборонено.
-6. Після редагування завантажте JSON через
-   `flowai.persistence.load_workflow(Path(...))` і виконайте
-   `workflow.validate()`. Порожній список означає успішну перевірку графа;
-   доступність інструментів та якість результату перевіряються окремо.
-## Поле «Скіли» в агентських блоках
+Read the full JSON and identify roles by `kind`. Titles can be arbitrary.
+Preserve IDs, positions and control points outside the requested changes.
+Give each node instructions relevant to its own role. Use `attachments` for
+files and edge data for paths and conclusions. Specify deliverable paths,
+formats, acceptance criteria and protected inputs.
 
-Будь-який блок-агент може мати закріплені скіли. Вони передаються Codex як
-`SkillInput` і завантажуються до першого кроку агента.
+Load the resulting file with `flowai.persistence.load_workflow(Path(...))`
+and call `workflow.validate()`. This checks the graph. Tool availability,
+access and the quality of generated files require separate checks.
 
-Локальний список FlowAI сканує `%USERPROFILE%/.codex/skills` та `.system`.
-Plugin-skills з інших кешів можуть бути відсутні у цьому списку. Наявний
-`SKILL.md` можна підключити через `instruction_files`; він не додає відсутні
-інструменти чи права доступу автоматично.
+## Pinned skills
+
+Each agent node can provide skills through `SkillInput` before its first
+step. FlowAI looks in `%USERPROFILE%\.codex\skills` and its `.system`
+directory. A plugin-cached skill may be missing from the list. You can
+supply a readable `SKILL.md` via `instruction_files`. Its text alone cannot
+grant permissions or install tools.

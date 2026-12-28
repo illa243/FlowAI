@@ -1,14 +1,15 @@
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
-from hashlib import sha256
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ from .models import (
     RESULT_PORTS,
     FlowNode,
     Workflow,
+    WorkflowIndex,
     managed_task_title,
     normalize_managed_tasks,
 )
@@ -82,18 +84,18 @@ from .work_review import PROTOCOL_NAME, REPORT_NAME, WorkReviewProtocol
 EventCallback = Callable[[dict[str, Any]], None]
 LOGGER = logging.getLogger(__name__)
 
-# Запобіжник від нескінченного циклу, якщо лічильники Result налаштовані надто щедро.
+# Guard against infinite loops when Result limits are too generous.
 MAX_STEPS = 200
 
-# Скільки символів кроків однієї ноди Optimizer отримує на аналіз. Транспорт
-# Codex приймає не більше 1 МіБ на весь виклик, а нод в аналізі кілька.
+# Characters of step data per node for the Optimizer. The Codex
+# transport allows 1 MiB per call, shared across several nodes.
 CALIBRATION_STEPS_BUDGET = 150_000
 AGENT_INPUT_CHARACTER_LIMIT = 900_000
-# Стеля на одне підставлене значення. Промпт складається з багатьох частин,
-# і жодна з них не має права з'їсти весь бюджет транспорту: саме так вихід
-# однієї ноди колись перетворився на промпт у 3.38 млн символів.
+# Limit each substituted value. Prompts combine many parts, and a
+# single part can consume the entire transport budget. One node's
+# output once produced a prompt of 3.38 million characters.
 PROMPT_VALUE_CHARACTER_LIMIT = 120_000
-# Частка ліміту, після якої Flow попереджає, поки ще є куди рости.
+# Warn at this fraction of the limit while there is still room to grow.
 CONTEXT_BUDGET_WARNING_RATIO = 0.6
 
 
@@ -113,7 +115,7 @@ class RunStopped(RuntimeError):
 class InterventionRequired(RuntimeError):
     def __init__(self, request: dict[str, Any]) -> None:
         super().__init__(
-            str(request.get("question") or "Потрібна відповідь користувача")
+            str(request.get("question") or "User input required")
         )
         self.request = request
 
@@ -147,7 +149,7 @@ class NodeResult:
             node_id=str(raw.get("node_id", "")),
             status=str(raw.get("status", "")),
             text=str(raw.get("text", "")),
-            data=raw.get("data") or {},
+            data=raw.get("data", {}),
             error=str(raw.get("error", "")),
             started_at=str(raw.get("started_at", "")),
             finished_at=str(raw.get("finished_at", "")),
@@ -155,12 +157,42 @@ class NodeResult:
         )
 
 
+_SCALAR_TYPES = frozenset({str, int, float, bool, type(None)})
+
+
+def _copy_event_data(value: Any, memo: dict[int, Any] | None = None) -> Any:
+    """Detach nested payloads once per object, leaving JSON scalars in place."""
+    kind = type(value)
+    if kind in _SCALAR_TYPES:
+        return value
+    if kind is not dict and kind is not list:
+        return copy.deepcopy(value, memo)
+    if memo is None:
+        memo = {}
+    key = id(value)
+    if key in memo:
+        return memo[key]
+    detached = value.copy()
+    memo[key] = detached
+    entries = value.items() if kind is dict else enumerate(value)
+    for name, item in entries:
+        if type(item) not in _SCALAR_TYPES:
+            detached[name] = _copy_event_data(item, memo)
+    return detached
+
+
+class _CheckpointSnapshot(dict[str, Any]):
+    """Complete in-process state, already detached by the producing runner."""
+
+    __slots__ = ()
+
+
 @dataclass
 class RunCheckpoint:
-    """Повний стан запуску: дозволяє продовжити Flow після втручання.
+    """Capture the full run state so a Flow can resume after intervention.
 
-    Стара модель «нода виконана — більше не чіпаємо» не працює з циклами,
-    тому зберігається саме стан планувальника, а не лише результати.
+    A loop can run a completed node again. Save the scheduler state
+    alongside the results to preserve the next step.
     """
 
     started: bool = False
@@ -170,7 +202,7 @@ class RunCheckpoint:
     port_counts: dict[str, int] = field(default_factory=dict)
     limit_grants: dict[str, int] = field(default_factory=dict)
     thread_ids: dict[str, str] = field(default_factory=dict)
-    # thread_id → відбитки вкладень і скілів, які вже лежать у цьому треді.
+    # thread_id → fingerprints of attachments and skills already in this thread.
     thread_inputs: dict[str, dict[str, str]] = field(default_factory=dict)
     iterations: dict[str, int] = field(default_factory=dict)
     outputs: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -255,6 +287,14 @@ class RunCheckpoint:
             "prompt_cache_keys": dict(self.prompt_cache_keys),
             "qa_cache_keys": dict(self.qa_cache_keys),
         }
+
+    @classmethod
+    def from_event(cls, raw: dict[str, Any]) -> RunCheckpoint:
+        # A local signal carries all the typed fields. Persisted and older
+        # events still go through the normal migration and validation path.
+        if isinstance(raw, _CheckpointSnapshot):
+            return cls(**raw)
+        return cls.from_dict(raw)
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> RunCheckpoint:
@@ -386,8 +426,10 @@ class WorkflowRunner:
         max_steps: int = MAX_STEPS,
     ) -> None:
         self.workflow = workflow
+        # Before run(), helpers can still be used with a mutable workflow.
+        self._graph: Workflow | WorkflowIndex = workflow
         self.project_path = project_path
-        self.on_event = on_event or (lambda event: None)
+        self.on_event = on_event
         self.checkpoint = checkpoint or RunCheckpoint()
         self.intervention_responses = dict(intervention_responses or {})
         self.run_directory = run_directory
@@ -395,8 +437,8 @@ class WorkflowRunner:
         self.protocol: WorkReviewProtocol | None = None
         self.outputs: dict[str, NodeResult] = self.checkpoint.node_results()
         self._stop = threading.Event()
-        # М'яка зупинка: на відміну від _stop, вона нічого не перериває, а лише
-        # закриває вхід у наступну ноду.
+        # A graceful stop lets the active operation finish and prevents
+        # the next node from starting.
         self._graceful = threading.Event()
         self._topo_index: dict[str, int] = {}
         self._last_steps: list[dict[str, Any]] = []
@@ -412,22 +454,55 @@ class WorkflowRunner:
         self._reference_analysis_receipts: dict[str, dict[str, Any]] = {}
         self._recover_task_transition_receipts()
 
+    def _event_snapshot(self) -> dict[str, Any]:
+        # to_dict already copies the queue, flat maps, thread inputs and
+        # user requirements. Only the nested, mutable fields need a walk.
+        snapshot = _CheckpointSnapshot(self.checkpoint.to_dict())
+        memo: dict[int, Any] = {}
+        for name in (
+            "pending_inputs",
+            "protocol_records",
+            "task_progress",
+            "task_transition_receipts",
+            "protocol_steps",
+            "ui_plan_snapshots",
+            "result_drafts",
+            "retry_guards",
+            "photoshop_reports",
+            "variant_manifests",
+            "active_inputs",
+            "active_operation",
+            "qa_scores",
+            "retry_contracts",
+            "file_ledgers",
+        ):
+            value = snapshot[name]
+            snapshot[name] = _copy_event_data(value, memo) if value else {}
+        # _store detaches each record once. The growing maps and history
+        # lists still need their own containers for queued signals.
+        snapshot["outputs"] = self.checkpoint.outputs.copy()
+        snapshot["history"] = {
+            key: items.copy() for key, items in self.checkpoint.history.items()
+        }
+        return snapshot
+
     def _checkpoint_boundary(self, state: str, *, emit: bool = True) -> None:
         self.checkpoint.run_state = state
-        self.checkpoint.saved_at = datetime.now(UTC).isoformat()
+        self.checkpoint.saved_at = datetime.now(timezone.utc).isoformat()
         if emit:
             self._emit(
                 "checkpoint_updated",
-                message="Стан Flow зафіксовано",
+                message="Flow state saved",
                 checkpoint_state=state,
                 active_node_id=self.checkpoint.active_node_id,
                 saved_at=self.checkpoint.saved_at,
-                checkpoint=self.checkpoint.to_dict(),
+                # A queued Qt signal must never observe later scheduler changes.
+                checkpoint=self._event_snapshot() if self.on_event is not None else None,
             )
 
     def _restore_interrupted_active_node(self) -> None:
         node_id = str(self.checkpoint.active_node_id or "")
-        if not node_id or self.workflow.find(node_id) is None:
+        if not node_id or self._graph.find(node_id) is None:
             return
         if node_id not in self.checkpoint.pending_inputs:
             self.checkpoint.pending_inputs[node_id] = dict(
@@ -461,18 +536,18 @@ class WorkflowRunner:
                 name="FlowAI-Codex-Interrupt",
                 daemon=True,
             ).start()
-        self._emit("run_cancel_requested", message="Запит на зупинку отримано")
+        self._emit("run_cancel_requested", message="Stop requested")
 
     def request_stop(
-        self, reason: str = "Flow зупиняє поточну операцію та збереже прогрес"
+        self, reason: str = "Flow is stopping the current operation and will save progress"
     ) -> None:
         """Interrupt the current turn, requeue its node and keep a resumable state."""
         if self._stop.is_set() or self._graceful.is_set():
             return
         self._graceful.set()
-        # На паузі рушій стоїть у бар'єрі й сам його не зніме. Без цього рядка
-        # STOP на паузі не робив би нічого: зупинка чекала б, доки користувач
-        # спершу натисне Resume.
+        # A paused runner is waiting at the barrier. Release it here
+        # so pressing Stop while paused takes effect immediately,
+        # without requiring the user to click Resume first.
         self._resume_event.set()
         with self._control_lock:
             codex = self._active_codex
@@ -484,11 +559,11 @@ class WorkflowRunner:
             ).start()
         self._emit("run_stop_requested", message=reason)
 
-    def pause(self, reason: str = "Систему призупинено") -> None:
-        """Поставити бар'єр між нодами, не перериваючи активний хід агента."""
+    def pause(self, reason: str = "Run paused") -> None:
+        """Pause between nodes while allowing the current agent turn to finish."""
         if self._stop.is_set() or not self._resume_event.is_set():
             return
-        # Пауза після STOP повернула б бар'єр, який зупинка щойно зняла.
+        # Pausing after Stop would restore the barrier that Stop just released.
         if self._graceful.is_set():
             return
         with self._control_lock:
@@ -496,7 +571,7 @@ class WorkflowRunner:
             self._resume_event.clear()
         self._emit("run_paused", message=reason)
 
-    def resume(self, reason: str = "Роботу системи відновлено") -> None:
+    def resume(self, reason: str = "Run resumed") -> None:
         if self._stop.is_set() or self._resume_event.is_set():
             return
         self._resume_event.set()
@@ -521,7 +596,7 @@ class WorkflowRunner:
                     continue
             else:
                 clean[key] = bool(value)
-        node = self.workflow.find(node_id)
+        node = self._graph.find(node_id)
         if node is None or node.kind != "result" or not clean:
             return False
         with self._control_lock:
@@ -529,7 +604,7 @@ class WorkflowRunner:
         self._emit(
             "node_config_updated",
             node=node,
-            message="Параметри Result оновлено під час виконання",
+            message="Result settings updated during the run",
             updates=clean,
         )
         return True
@@ -537,9 +612,9 @@ class WorkflowRunner:
     def _wait_until_resumed(self) -> None:
         while not self._resume_event.wait(0.25):
             if self._stop.is_set():
-                raise RunCancelled("Flow зупинено")
+                raise RunCancelled("Flow stopped")
         if self._stop.is_set():
-            raise RunCancelled("Flow зупинено")
+            raise RunCancelled("Flow stopped")
 
     def _stage(self, node: FlowNode, current: int, name: str) -> None:
         self._emit(
@@ -552,31 +627,31 @@ class WorkflowRunner:
         )
 
     # ------------------------------------------------------------------
-    # Основний цикл
+    # Main loop
     # ------------------------------------------------------------------
 
     def _reachable_from(self, sources: list[str]) -> set[str]:
-        """Усі ноди, до яких від заданих веде хоч який шлях.
+        """All nodes reachable from the given nodes by any path.
 
-        Порти тут не важать: для стартової черги значення має сам факт, що
-        дані колись прийдуть, а не те, якою гілкою.
+        The initial queue only needs to know whether data can arrive.
+        The branch it takes is irrelevant here.
         """
         seen: set[str] = set()
         stack = list(sources)
         while stack:
-            for edge in self.workflow.outgoing(stack.pop()):
+            for edge in self._graph.outgoing(stack.pop()):
                 if edge.target not in seen:
                     seen.add(edge.target)
                     stack.append(edge.target)
         return seen
 
     def _initial_queue(self) -> list[str]:
-        """Повернути стартові ноди, явно виключивши Calibration Stop.
+        """Return starting nodes, explicitly excluding Calibration Stop.
 
-        Нода, у яку веде лише Result, теж буває стартовою: так починається
-        Flow, зібраний навколо петлі. Але якщо до неї є шлях від справжнього
-        входу, вона не стартова, а середина ланцюга — і мусить дочекатися
-        своїх даних, а не запуститися з порожніми входами.
+        A node fed only by Result can also start a loop-based
+        Flow. If the node is reachable from a real
+        entry point, it belongs in the middle of the chain and must wait
+        for its inputs before running.
         """
         routed = [
             node
@@ -584,7 +659,7 @@ class WorkflowRunner:
             if node.kind not in NEVER_SEEDED
         ]
         downstream = self._reachable_from(
-            [node.id for node in routed if not self.workflow.incoming(node.id)]
+            [node.id for node in routed if not self._graph.incoming(node.id)]
         )
         return [
             node.id
@@ -596,29 +671,29 @@ class WorkflowRunner:
                 and node.id not in self.checkpoint.ui_plan_snapshots
             )
             and not any(
-                (source := self.workflow.find(edge.source)) is not None
+                (source := self._graph.find(edge.source)) is not None
                 and source.kind != "result"
-                for edge in self.workflow.incoming(node.id)
+                for edge in self._graph.incoming(node.id)
             )
         ]
 
     def run(self) -> RunCheckpoint:
-        errors = self.workflow.validate()
+        # Topology is fixed during a run. Rebuild on every start or resume
+        # so edits made between runs never leave stale edges in the queue.
+        errors, graph = self.workflow.validate_and_index()
         if errors:
             raise WorkflowError("\n".join(errors))
+        self._graph = graph
         workspace = self.workflow.resolved_workspace(self.project_path)
         if not workspace.is_dir():
-            raise WorkflowError(f"Робоча папка не існує: {workspace}")
+            raise WorkflowError(f"Workspace does not exist: {workspace}")
 
         self._restore_interrupted_active_node()
         self._checkpoint_boundary("running", emit=False)
-        self._emit("run_started", message=f"Запуск Flow «{self.workflow.name}»")
-        self._topo_index = {
-            node_id: index
-            for index, node_id in enumerate(self.workflow.topological_order())
-        }
+        self._emit("run_started", message=f"Starting Flow “{self.workflow.name}”")
+        self._topo_index = graph.topo_index
 
-        reviewer = next(iter(self.workflow.nodes_of_kind("work_reviewer")), None)
+        reviewer = next(iter(self._graph.nodes_of_kind("work_reviewer")), None)
         if not self.checkpoint.started:
             self.checkpoint.queue = self._initial_queue()
             self.checkpoint.started = True
@@ -639,28 +714,29 @@ class WorkflowRunner:
                     self._wait_until_resumed()
                 except RunCancelled:
                     self._checkpoint_boundary("stopped_resumable")
-                    self._emit("run_stopped", message="Flow зупинено зі збереженням")
+                    self._emit("run_stopped", message="Flow stopped and saved")
                     status = "stopped"
                     break
 
-                # Перевірка саме тут: попередня нода вже завершилась і
-                # розіслала результат, тож чекпоінт цілий і придатний до
-                # продовження. Наступну ноду просто не беремо.
+                # At this point the previous node has already finished and
+                # dispatched its results. The checkpoint is ready to resume.
+                # Leave the next node in the queue.
                 if self._graceful.is_set():
                     status = "stopped"
+                    self._checkpoint_boundary("stopped_resumable")
                     self._emit(
                         "run_stopped",
-                        message="Flow зупинено — прогрес збережено, можна продовжити",
+                        message="Flow stopped. Progress saved. You can resume later.",
                     )
                     break
 
                 node_id = self._take_next()
-                node = self.workflow.node(node_id)
+                node = graph.nodes[node_id]
                 self.checkpoint.steps += 1
                 if self.checkpoint.steps > self.max_steps:
                     raise WorkflowError(
-                        f"Перевищено ліміт кроків ({self.max_steps}). "
-                        "Схоже, Flow зациклився — перевірте ліміти блоку Result."
+                        f"Step limit exceeded ({self.max_steps}). "
+                        "The Flow may be stuck in a loop. Check the limits on the Result node."
                     )
 
                 inputs = self.checkpoint.pending_inputs.pop(node_id, {})
@@ -670,16 +746,16 @@ class WorkflowRunner:
                     "node_id": node_id,
                     "node_title": node.title,
                     "task_id": self._active_task_id_for(node),
-                    "started_at": datetime.now(UTC).isoformat(),
+                    "started_at": datetime.now(timezone.utc).isoformat(),
                 }
                 self._checkpoint_boundary("running")
                 iteration = self.checkpoint.iterations.get(node_id, 0) + 1
                 self._emit(
                     "node_started", node=node, inputs=inputs, iteration=iteration
                 )
-                self._stage(node, 1, "Підготовка вхідних даних")
+                self._stage(node, 1, "Preparing inputs")
                 started = time.perf_counter()
-                started_at = datetime.now(UTC).isoformat()
+                started_at = datetime.now(timezone.utc).isoformat()
                 self._last_steps = []
                 self._last_resumed = False
 
@@ -693,7 +769,7 @@ class WorkflowRunner:
                     self._emit(
                         "run_stopped",
                         node=node,
-                        message="Flow зупинено — активну ноду повернуто в чергу",
+                        message="Flow stopped. The active node is back in the queue.",
                     )
                     status = "stopped"
                     break
@@ -704,8 +780,8 @@ class WorkflowRunner:
                         node.id,
                         "cancelled",
                         text=(
-                            "Активний хід перервано; ноду повернуто в чергу "
-                            "для продовження"
+                            "The active turn was interrupted. The node is back in the queue "
+                            "for the next resume"
                         ),
                     )
                     self._emit(
@@ -715,15 +791,15 @@ class WorkflowRunner:
                         "run_stopped",
                         node=node,
                         message=(
-                            "Flow перервано негайно — активну ноду повернуто "
-                            "в чергу, прогрес збережено"
+                            "Flow stopped immediately. The active node is back "
+                            "in the queue and progress has been saved"
                         ),
                     )
                     status = "stopped"
                     break
                 except InterventionRequired as exc:
-                    # Нода має виконатися ще раз після відповіді — повертаємо
-                    # її вхідні дані та місце в черзі.
+                    # The node must run again after the reply. Restore its inputs
+                    # and its position in the queue.
                     self.checkpoint.pending_inputs[node_id] = inputs
                     self.checkpoint.queue.insert(0, node_id)
                     self.checkpoint.steps -= 1
@@ -737,7 +813,7 @@ class WorkflowRunner:
                         text=str(exc),
                         data={"request": exc.request},
                         started_at=started_at,
-                        finished_at=datetime.now(UTC).isoformat(),
+                        finished_at=datetime.now(timezone.utc).isoformat(),
                         duration_seconds=round(time.perf_counter() - started, 3),
                     )
                     self._store(node, result, iteration=iteration, count=False)
@@ -763,14 +839,14 @@ class WorkflowRunner:
                         status="failed",
                         error=str(exc),
                         started_at=started_at,
-                        finished_at=datetime.now(UTC).isoformat(),
+                        finished_at=datetime.now(timezone.utc).isoformat(),
                         duration_seconds=round(time.perf_counter() - started, 3),
                     )
                     self._store(node, result, iteration=iteration)
                     self._record_protocol(node, result, iteration)
                     self._emit("node_failed", node=node, result=result)
                     self._emit(
-                        "run_failed", message=f"Помилка в ноді «{node.title}»: {exc}"
+                        "run_failed", message=f"Node error “{node.title}”: {exc}"
                     )
                     self.checkpoint.active_node_id = ""
                     self.checkpoint.active_inputs = {}
@@ -780,7 +856,7 @@ class WorkflowRunner:
                     failure = str(exc)
                     break
 
-                self._stage(node, 6, "Збереження та передача результату")
+                self._stage(node, 6, "Saving and forwarding the result")
                 try:
                     self._wait_until_resumed()
                 except RunCancelled:
@@ -790,14 +866,14 @@ class WorkflowRunner:
                         "run_stopped",
                         node=node,
                         message=(
-                            "Flow зупинено перед передачею результату; ноду "
-                            "повернуто в чергу"
+                            "Flow stopped before forwarding the result. The node "
+                            "is back in the queue"
                         ),
                     )
                     status = "stopped"
                     break
                 result.started_at = started_at
-                result.finished_at = datetime.now(UTC).isoformat()
+                result.finished_at = datetime.now(timezone.utc).isoformat()
                 result.duration_seconds = round(time.perf_counter() - started, 3)
                 if node.kind == "result":
                     self._commit_task_transition_receipt(node, result)
@@ -819,9 +895,9 @@ class WorkflowRunner:
             if self._stop.is_set() and status not in {"cancelled", "stopped"}:
                 status = "stopped"
                 self._checkpoint_boundary("stopped_resumable")
-                self._emit("run_stopped", message="Flow зупинено зі збереженням")
-            # Зупинений запуск не підсумовують: Work Reviewer робив би висновки
-            # про роботу, яку ще не доведено до кінця.
+                self._emit("run_stopped", message="Flow stopped and saved")
+            # Skip the summary for a stopped run. The Work Reviewer
+            # would otherwise draw conclusions about unfinished work.
             if not paused and status not in {"cancelled", "stopped"}:
                 if self.protocol is not None:
                     self.protocol.finish(status, self._failed_task_titles())
@@ -833,40 +909,46 @@ class WorkflowRunner:
                         cancelled = NodeResult(
                             reviewer.id,
                             "cancelled",
-                            text="Work Reviewer зупинено користувачем",
+                            text="The user stopped Work Reviewer",
                         )
                         self._emit("node_cancelled", node=reviewer, result=cancelled)
-                        self._emit("run_cancelled", message="Flow зупинено")
+                        self._emit("run_cancelled", message="Flow stopped")
             with self._control_lock:
                 self._active_codex = None
 
         if not paused and status == "success":
             self._checkpoint_boundary("finished")
-            self._emit("run_finished", message="Flow виконано успішно")
+            self._emit("run_finished", message="Flow completed successfully")
         elif failure:
             pass
         return self.checkpoint
 
     def _take_next(self) -> str:
-        """Взяти ноду з найменшим топологічним індексом.
+        """Take the node with the lowest topological index.
 
-        Це вирішує проблему з'єднання: якщо нода чекає дані одразу з кількох
-        гілок, вона не запуститься раніше за своїх попередників.
+        At a join, a node waiting for input from multiple branches
+        must run after all its predecessors.
         """
-        limit = len(self._topo_index)
-        node_id = min(
-            self.checkpoint.queue,
-            key=lambda item: self._topo_index.get(item, limit),
-        )
-        self.checkpoint.queue.remove(node_id)
+        queue = self.checkpoint.queue
+        if len(queue) == 1:
+            return queue.pop()
+        try:
+            node_id = min(queue, key=self._topo_index.__getitem__)
+        except KeyError:
+            # Preserve the previous ordering for unknown IDs in a legacy run.
+            limit = len(self._topo_index)
+            node_id = min(queue, key=lambda item: self._topo_index.get(item, limit))
+        queue.remove(node_id)
         return node_id
 
     def _store(
         self, node: FlowNode, result: NodeResult, *, iteration: int, count: bool = True
     ) -> None:
         self.outputs[node.id] = result
-        self.checkpoint.outputs[node.id] = result.to_dict()
-        self.checkpoint.history.setdefault(node.id, []).append(result.to_dict())
+        record = result.to_dict()
+        record["data"] = _copy_event_data(result.data)
+        self.checkpoint.outputs[node.id] = record
+        self.checkpoint.history.setdefault(node.id, []).append(record)
         if count:
             self.checkpoint.iterations[node.id] = iteration
 
@@ -878,9 +960,11 @@ class WorkflowRunner:
             note = str(result.data.get("user_note") or "")
 
         source = result.to_dict()
-        all_outputs = {key: value.to_dict() for key, value in self.outputs.items()}
-        for edge in self.workflow.outgoing(node.id, port):
+        all_outputs = None
+        for edge in self._graph.outgoing(node.id, port):
             value = resolve_path(source, edge.source_path, default=None)
+            if all_outputs is None and (edge.condition.strip() or edge.transform.strip()):
+                all_outputs = {key: item.to_dict() for key, item in self.outputs.items()}
             context = {"source": source, "value": value, "outputs": all_outputs}
             if edge.condition.strip() and not bool(safe_eval(edge.condition, context)):
                 continue
@@ -899,7 +983,8 @@ class WorkflowRunner:
         if key not in inputs:
             inputs[key] = value
         elif isinstance(inputs[key], list):
-            inputs[key].append(value)
+            # The first list can still belong to a source node or an earlier event.
+            inputs[key] = [*inputs[key], value]
         else:
             inputs[key] = [inputs[key], value]
 
@@ -963,6 +1048,7 @@ class WorkflowRunner:
         retries = max(0, int(node.config.get("retries", 0)))
         attempt = 0
         transport_recoveries = 0
+        turn_recoveries = 0
         while attempt <= retries:
             self._wait_until_resumed()
             with self._control_lock:
@@ -977,32 +1063,40 @@ class WorkflowRunner:
                 raise
             except TurnInterrupted as exc:
                 if self._stop.is_set():
-                    raise RunCancelled("Flow зупинено")
+                    raise RunCancelled("Flow stopped")
                 if self._graceful.is_set():
-                    raise RunStopped("Flow зупинено зі збереженням прогресу") from exc
+                    raise RunStopped("Flow stopped with progress saved") from exc
                 if exc.reset_thread:
                     # A crashed app-server cannot safely continue an in-flight turn.
                     # One fresh-thread recovery is automatic even when node retries=0.
                     if transport_recoveries >= 1:
                         raise
                     transport_recoveries += 1
-                    self.checkpoint.thread_ids.pop(node.id, None)
+                    scope = self._thread_scope(node, self._active_task_id_for(node))
+                    old_id = self.checkpoint.thread_ids.pop(scope, None)
+                    if old_id and old_id not in self.checkpoint.thread_ids.values():
+                        self.checkpoint.thread_inputs.pop(old_id, None)
+                else:
+                    # A repeated interrupted turn must not loop outside max_steps.
+                    if turn_recoveries >= max(1, retries):
+                        raise
+                    turn_recoveries += 1
                 self._wait_until_resumed()
                 self._emit(
                     "node_retry",
                     node=node,
                     message=(
-                        "Codex-процес перезапущено — повторюємо хід у новому треді"
+                        "Codex restarted. Retrying the turn in a new thread."
                         if exc.reset_thread
-                        else "Хід агента обірвався — повторюємо в тому ж треді"
+                        else "Agent turn interrupted. Retrying in the same thread."
                     ),
                 )
                 continue
             except Exception as exc:
                 if self._stop.is_set():
-                    raise RunCancelled("Flow зупинено") from exc
+                    raise RunCancelled("Flow stopped") from exc
                 if self._graceful.is_set():
-                    raise RunStopped("Flow зупинено зі збереженням прогресу") from exc
+                    raise RunStopped("Flow stopped with progress saved") from exc
                 with self._control_lock:
                     interrupted_by_system = pause_generation != self._pause_generation
                 if interrupted_by_system:
@@ -1010,7 +1104,7 @@ class WorkflowRunner:
                     self._emit(
                         "node_retry",
                         node=node,
-                        message="З'єднання відновлено після сну або блокування ПК",
+                        message="Connection restored after the computer woke up or was unlocked",
                     )
                     continue
                 if attempt >= retries:
@@ -1019,12 +1113,12 @@ class WorkflowRunner:
                 self._emit(
                     "node_retry",
                     node=node,
-                    message=f"Повторна спроба {attempt + 1} з {retries + 1}",
+                    message=f"Attempt {attempt + 1} of {retries + 1}",
                 )
         raise AssertionError("unreachable")
 
     # ------------------------------------------------------------------
-    # Виконавці нод
+    # Node executors
     # ------------------------------------------------------------------
 
     def _execute_node(
@@ -1046,12 +1140,12 @@ class WorkflowRunner:
             **inputs,
             "workflow": {"name": self.workflow.name},
             "grill_summary": self.workflow.grill_summary
-            or "Окремих домовленостей не було.",
+            or "No specific agreements were made.",
             "node_iteration": self.checkpoint.iterations.get(node.id, 0) + 1,
         }
 
         if node.kind == "entry":
-            self._stage(node, 4, "Обробка початкових даних")
+            self._stage(node, 4, "Processing initial data")
             configured = node.config.get("json")
             data = dict(configured) if isinstance(configured, dict) else {}
             text = str(node.config.get("text", ""))
@@ -1063,11 +1157,11 @@ class WorkflowRunner:
             return NodeResult(node.id, "success", text=text, data=data)
 
         if node.kind == "tasks_manager":
-            self._stage(node, 4, "Вибір наступного завдання")
+            self._stage(node, 4, "Selecting the next task")
             return self._execute_tasks_manager(node, inputs, workspace)
 
         if node.kind == "result":
-            self._stage(node, 4, "Перевірка умови розгалуження")
+            self._stage(node, 4, "Evaluating the branch condition")
             return self._execute_result(node, inputs, context, workspace)
 
         if node.kind == "calibrator":
@@ -1076,7 +1170,7 @@ class WorkflowRunner:
         if node.kind in AGENT_KINDS:
             return self._execute_agent(node, inputs, context, workspace, codex)
 
-        raise WorkflowError(f"Тип ноди ще не підтримується: {node.kind}")
+        raise WorkflowError(f"Unsupported node type: {node.kind}")
 
     def _managed_tasks_for_node(self, node: FlowNode) -> list[dict[str, Any]]:
         snapshot = self.checkpoint.ui_plan_snapshots.get(node.id)
@@ -1098,13 +1192,13 @@ class WorkflowRunner:
         tasks = normalize_ui_tasks(plan.get("tasks") if plan else None)
         if not tasks:
             raise WorkflowError(
-                f"Нода «{node.title}» працює в режимі input_once, але не отримала "
-                "ui_project_spec.tasks із непорожніми prompt."
+                f"Node “{node.title}” uses input_once but received no "
+                "ui_project_spec.tasks with nonempty prompt fields."
             )
         frozen_plan = dict(plan)
         frozen_plan["tasks"] = tasks
         snapshot = {
-            "approved_at": datetime.now(UTC).isoformat(),
+            "approved_at": datetime.now(timezone.utc).isoformat(),
             "plan_hash": payload_sha256(frozen_plan),
             "plan": frozen_plan,
             "tasks": tasks,
@@ -1123,7 +1217,7 @@ class WorkflowRunner:
         self._emit(
             "ui_plan_frozen",
             node=node,
-            message=f"Погоджений UI-план зафіксовано: {target}",
+            message=f"Approved UI plan saved to {target}",
             plan_hash=snapshot["plan_hash"],
             task_count=len(tasks),
             plan_path=str(target),
@@ -1224,9 +1318,9 @@ class WorkflowRunner:
         total_seconds = round(sum(item["seconds"] for item in states), 3)
         branch = "next" if active_task is not None else "done"
         message = (
-            f"Активовано: {managed_task_title(active_task, tasks.index(active_task))}"
+            f"Activated: {managed_task_title(active_task, tasks.index(active_task))}"
             if active_task is not None
-            else "Усі завдання виконано"
+            else "All tasks completed"
         )
         self._emit(
             "tasks_progress",
@@ -1306,8 +1400,8 @@ class WorkflowRunner:
         """Return the manager whose task is finalized by this Result node."""
         candidates: list[FlowNode] = []
         for port in ("true", "exhausted"):
-            for edge in self.workflow.outgoing(result_id, port):
-                target = self.workflow.find(edge.target)
+            for edge in self._graph.outgoing(result_id, port):
+                target = self._graph.find(edge.target)
                 if target is not None and target.kind == "tasks_manager":
                     candidates.append(target)
         if candidates:
@@ -1326,7 +1420,7 @@ class WorkflowRunner:
         return next(
             (
                 item
-                for item in self.workflow.nodes_of_kind("tasks_manager")
+                for item in self._graph.nodes_of_kind("tasks_manager")
                 if self._is_forward_upstream(item.id, result_id)
             ),
             None,
@@ -1365,9 +1459,9 @@ class WorkflowRunner:
             "task_transition_recovered" if recovered else "task_transition_recorded",
             node=result,
             message=(
-                "Відновлено підтверджений перехід між завданнями"
+                "Restored the confirmed transition between tasks"
                 if recovered
-                else "Збережено підтверджений перехід між завданнями"
+                else "Saved the confirmed transition between tasks"
             ),
             receipt=dict(receipt),
         )
@@ -1390,9 +1484,9 @@ class WorkflowRunner:
             or receipt.get("verdict") is not True
         ):
             return
-        manager = self.workflow.find(manager_id)
+        manager = self._graph.find(manager_id)
         if manager is None or manager.kind != "tasks_manager":
-            raise WorkflowError("Task transition receipt посилається на відсутній manager")
+            raise WorkflowError("The task transition receipt references a missing manager")
 
         tasks = self._managed_tasks_for_node(manager)
         task_index = next(
@@ -1472,7 +1566,7 @@ class WorkflowRunner:
         self._emit(
             "task_transition_recorded",
             node=result_node,
-            message="Атомарно збережено підтверджений перехід між завданнями",
+            message="Saved the confirmed task transition atomically",
             receipt=dict(receipt),
         )
 
@@ -1518,17 +1612,17 @@ class WorkflowRunner:
             return {"type": "checkpoint_only", "task_id": task_id}
         adapter_type = str(adapter.get("type") or "json_merge")
         if adapter_type != "json_merge":
-            raise WorkflowError(f"Невідомий transition adapter: {adapter_type}")
+            raise WorkflowError(f"Unknown transition adapter: {adapter_type}")
         raw_path = str(adapter.get("path") or "").strip()
         if not raw_path:
-            raise WorkflowError("json_merge transition adapter не має path")
+            raise WorkflowError("The json_merge transition adapter requires a path")
         path = workspace_child(workspace, raw_path)
         try:
             current = json.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-            raise WorkflowError(f"Не вдалося прочитати transition state {path}: {exc}") from exc
+            raise WorkflowError(f"Could not read transition state {path}: {exc}") from exc
         if not isinstance(current, dict):
-            raise WorkflowError(f"Transition state має бути JSON object: {path}")
+            raise WorkflowError(f"Transition state must be a JSON object: {path}")
 
         task_patches = adapter.get("task_patches")
         selected_patch = (
@@ -1562,14 +1656,14 @@ class WorkflowRunner:
                     field = value[len("{state.") : -1]
                     if field not in current:
                         raise WorkflowError(
-                            f"Transition state {path} не має поля {field}"
+                            f"Transition state {path} is missing field {field}"
                         )
                     return current[field]
                 if value.startswith("{receipt.") and value.endswith("}"):
                     field = value[len("{receipt.") : -1]
                     if field not in receipt:
                         raise WorkflowError(
-                            f"Task transition receipt не має поля {field}"
+                            f"The task transition receipt is missing field {field}"
                         )
                     return receipt[field]
                 for marker, replacement in replacements.items():
@@ -1597,7 +1691,7 @@ class WorkflowRunner:
         for key, raw_value in appends.items():
             values = current.setdefault(str(key), [])
             if not isinstance(values, list):
-                raise WorkflowError(f"Transition field {key} має бути list")
+                raise WorkflowError(f"Transition field {key} must be a list")
             rendered = render(raw_value)
             source = rendered if isinstance(rendered, list) else [rendered]
             for value in source:
@@ -1636,7 +1730,7 @@ class WorkflowRunner:
                     or receipt.get("verdict") is not True
                 ):
                     continue
-                manager = self.workflow.find(manager_id)
+                manager = self._graph.find(manager_id)
                 if manager is None or manager.kind != "tasks_manager":
                     continue
                 key = self._transition_receipt_key(manager_id, task_id)
@@ -1653,7 +1747,7 @@ class WorkflowRunner:
                 completed = progress.setdefault("completed_task_ids", [])
                 if task_id not in completed:
                     completed.append(task_id)
-        for result in self.workflow.nodes_of_kind("result"):
+        for result in self._graph.nodes_of_kind("result"):
             manager = self._tasks_manager_for_result(result.id)
             if manager is None:
                 continue
@@ -1710,8 +1804,8 @@ class WorkflowRunner:
             manager_id = str(receipt.get("manager_id") or "")
             task_id = str(receipt.get("task_id") or "")
             result_id = str(receipt.get("result_node_id") or "")
-            manager = self.workflow.find(manager_id)
-            result = self.workflow.find(result_id)
+            manager = self._graph.find(manager_id)
+            result = self._graph.find(result_id)
             if (
                 not manager
                 or manager.kind != "tasks_manager"
@@ -1780,7 +1874,7 @@ class WorkflowRunner:
         return dict(receipt)
 
     def _active_task_transition(self, target: FlowNode) -> dict[str, Any]:
-        for manager in self.workflow.nodes_of_kind("tasks_manager"):
+        for manager in self._graph.nodes_of_kind("tasks_manager"):
             if not self._is_forward_upstream(manager.id, target.id):
                 continue
             active_task_id = str(
@@ -1797,21 +1891,21 @@ class WorkflowRunner:
     def _task_transition_block(receipt: dict[str, Any]) -> str:
         payload = json.dumps(receipt, ensure_ascii=False, indent=2)
         return (
-            "# Підтверджений перехід Flow\n"
-            "Наведена нижче квитанція є авторитетним системним доказом того, "
-            "що попереднє завдання завершило Result TRUE. Вона підтверджує лише "
-            "перехід до поточного завдання і не замінює QA поточного результату.\n"
-            "FlowAI вже атомарно застосував налаштований state patch. Агентам "
-            "заборонено самостійно міняти статус проходження або повторно "
-            "підтверджувати попередній крок. Якщо предметний файл суперечить "
-            "receipt, повідом про engine_state blocker замість ручного ремонту.\n\n"
+            "# Confirmed Flow transition\n"
+            "The receipt below is authoritative system evidence that the "
+            "previous task finished with Result TRUE. It confirms only the "
+            "transition to the current task. The current output still requires QA.\n"
+            "FlowAI has already applied the configured state patch atomically. "
+            "Agents must not change progression status on their own or "
+            "confirm the previous step again. If a project file contradicts "
+            "the receipt, report an engine_state blocker. Do not repair it manually.\n\n"
             f"```json\n{payload}\n```"
         )
 
     def _failed_task_titles(self) -> list[str]:
-        """Заголовки завдань, що вичерпали власний бюджет спроб."""
+        """Titles of tasks that exhausted their individual attempt budgets."""
         titles: list[str] = []
-        for node in self.workflow.nodes_of_kind("tasks_manager"):
+        for node in self._graph.nodes_of_kind("tasks_manager"):
             progress = self.checkpoint.task_progress.get(node.id, {})
             failed = {
                 str(task_id) for task_id in progress.get("failed_task_ids", [])
@@ -1902,7 +1996,7 @@ class WorkflowRunner:
 
     def _active_user_requirements(self, target: FlowNode) -> list[str]:
         requirements: list[str] = []
-        for manager in self.workflow.nodes_of_kind("tasks_manager"):
+        for manager in self._graph.nodes_of_kind("tasks_manager"):
             if not self._is_forward_upstream(manager.id, target.id):
                 continue
             progress = self.checkpoint.task_progress.get(manager.id, {})
@@ -1915,7 +2009,7 @@ class WorkflowRunner:
             ):
                 if value not in requirements:
                     requirements.append(value)
-        for result in self.workflow.nodes_of_kind("result"):
+        for result in self._graph.nodes_of_kind("result"):
             if not self._is_forward_upstream(target.id, result.id):
                 continue
             scope = self._requirement_scope_key(result.id)
@@ -1929,14 +2023,14 @@ class WorkflowRunner:
     @staticmethod
     def _user_requirements_block(requirements: list[str]) -> str:
         lines = [
-            "# Обов'язкові рішення користувача — найвищий пріоритет",
+            "# Binding user decisions take priority",
             (
-                "Ці рішення діють для поточного завдання на всіх повторних "
-                "проходах. Якщо QA, must_fix, критерії, промпт ноди або файл "
-                "інструкцій суперечить їм, виконуй рішення користувача й "
-                "ігноруй лише суперечливу частину. Не відхиляй результат за "
-                "дотримання цих рішень. Пізніше рішення має пріоритет над "
-                "ранішим, якщо вони суперечать одне одному."
+                "These decisions apply to the current task across all retries. "
+                "If QA, must_fix, criteria, a node prompt or an instructions file "
+                "conflicts with them, follow the user decisions and ignore only "
+                "the conflicting part. Do not reject a result for following these "
+                "decisions. If two user decisions conflict, follow the more "
+                "recent one."
             ),
         ]
         lines.extend(f"{index}. {value}" for index, value in enumerate(requirements, 1))
@@ -2021,9 +2115,9 @@ class WorkflowRunner:
                 else {}
             )
             questions = {
-                "plan_approval": "Перевірте, відредагуйте і підтвердьте UI-план",
-                "variant_selection": "Виберіть один або декілька PNG-варіантів",
-                "asset_approval": "Перевірте PSD, exports і вердикт QA",
+                "plan_approval": "Review, edit and approve the UI plan",
+                "variant_selection": "Select one or more PNG variants",
+                "asset_approval": "Review the PSD, exports and QA verdict",
             }
             raise InterventionRequired(
                 {
@@ -2077,7 +2171,7 @@ class WorkflowRunner:
                     ),
                     "question": questions.get(
                         confirmation_mode,
-                        "Перевірте проміжні файли та підтвердьте продовження",
+                        "Review the intermediate files and confirm to continue",
                     ),
                 }
             )
@@ -2100,7 +2194,7 @@ class WorkflowRunner:
                 approved_plan = dict(candidate) if isinstance(candidate, dict) else ui_plan
                 if not normalize_ui_tasks(approved_plan.get("tasks")):
                     raise WorkflowError(
-                        "Погоджений UI-план має містити непорожній список tasks"
+                        "The approved UI plan must contain a nonempty tasks list"
                     )
                 approved_plan["tasks"] = normalize_ui_tasks(approved_plan.get("tasks"))
                 port = "true"
@@ -2147,12 +2241,12 @@ class WorkflowRunner:
                     forced = True
                 else:
                     raise WorkflowError(
-                        "Виберіть хоча б один PNG або опишіть правки для нового раунду"
+                        "Select at least one PNG or request changes for a new round"
                     )
             elif action == "override_visual":
                 if has_non_overridable_issues(review):
                     raise WorkflowError(
-                        "Технічний або обов'язковий дефект не можна прийняти через override"
+                        "Technical defects and mandatory failures cannot be overridden"
                     )
                 user_note = str(response.get("note", "")).strip()
                 port = "true"
@@ -2212,9 +2306,9 @@ class WorkflowRunner:
                 for item in previous_guard.get("seen_defect_ids", [])
                 if str(item)
             }
-            # Регресія — це повернення дефекту, якого минулого разу вже не
-            # було, тобто вважався виправленим. Саме лише падіння score нею
-            # не є: бали просідають і від нових, ще не бачених зауважень.
+            # A regression is the return of a defect that was absent on
+            # the previous pass and thus considered fixed. A lower score
+            # alone may reflect new issues rather than a regression.
             regressed_ids = [
                 item for item in defect_ids if item in seen_before - previous_ids
             ]
@@ -2228,7 +2322,7 @@ class WorkflowRunner:
                 "previous_score": previous_score,
                 "regression": regression,
                 "seen_defect_ids": sorted(seen_before | set(defect_ids)),
-                "updated_at": datetime.now(UTC).isoformat(),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
             }
             self.checkpoint.retry_guards[guard_key] = guard
             if (repeated_ids and repeat_count >= retry_guard_threshold) or regression:
@@ -2249,14 +2343,16 @@ class WorkflowRunner:
                         "previous_score": previous_score,
                         "regression": regression,
                         "question": (
-                            "Той самий QA-дефект повторився двічі"
+                            "The same QA issue occurred twice"
                             if repeated_ids
-                            else "Раніше виправлений дефект повернувся"
+                            else "A previously fixed issue returned"
                         ),
                     }
                 )
 
         failed_task_id = ""
+        attempt_key = ""
+        used_attempts = 0
         if (
             port == "false"
             and exhaustion_manager is not None
@@ -2265,7 +2361,6 @@ class WorkflowRunner:
         ):
             attempt_key = f"{node.id}:{active_task_id}"
             used_attempts = self.checkpoint.task_attempts.get(attempt_key, 0) + 1
-            self.checkpoint.task_attempts[attempt_key] = used_attempts
             with self._control_lock:
                 attempt_limit = max(
                     1, int(node.config.get("task_attempt_limit", 2))
@@ -2288,8 +2383,8 @@ class WorkflowRunner:
                     "task_exhausted",
                     node=node,
                     message=(
-                        f"Завдання вичерпало {attempt_limit} спроби — "
-                        "переходимо до наступного"
+                        f"The task used all {attempt_limit} attempts. "
+                        "Moving to the next task"
                     ),
                     task_id=active_task_id,
                     attempts=used_attempts,
@@ -2314,20 +2409,23 @@ class WorkflowRunner:
                     "must_fix": must_fix,
                     "candidate_path": candidate_path,
                     "question": (
-                        f"Гілка {port.upper()} вичерпала ліміт проходів: "
-                        f"{used} з {limit}"
+                        f"Branch {port.upper()} reached its pass limit: "
+                        f"{used} of {limit}"
                     ),
                 }
             )
         if not forced:
             self.checkpoint.port_counts[key] = used + 1
+            # A result awaiting a grant is replayed with exactly the same QA response.
+            if attempt_key:
+                self.checkpoint.task_attempts[attempt_key] = used_attempts
 
         if not approved_artifact_hash and candidate_path:
             try:
                 candidate_file = self._resolved_file(candidate_path, workspace)
                 candidate_file.relative_to(workspace.resolve())
                 if candidate_file.is_file():
-                    approved_artifact_hash = self._file_sha256(candidate_file)
+                    approved_artifact_hash = runtime_file_sha256(candidate_file)
             except (OSError, RuntimeError, ValueError):
                 approved_artifact_hash = ""
 
@@ -2364,9 +2462,9 @@ class WorkflowRunner:
                 target.write_text(text, encoding="utf-8")
                 saved_to = str(target)
         elif port == "exhausted":
-            text = reason or "Завдання вичерпало ліміт спроб"
+            text = reason or "The task reached its attempt limit"
         else:
-            text = reason or "Результат відправлено на переробку"
+            text = reason or "Result returned for revision"
 
         retry_contract: dict[str, Any] = {}
         contract_key = f"{node.id}:{active_task_id or 'flow'}"
@@ -2390,8 +2488,8 @@ class WorkflowRunner:
                     "candidate_path": candidate_path,
                     "user_requirements": user_requirements,
                     "instruction": (
-                        "Виправ тільки failed_checks; не змінюй protected PASS "
-                        "артефакти; регулярно зберігай versioned best candidate."
+                        "Fix only failed_checks. Preserve protected PASS "
+                        "artifacts. Regularly save a versioned copy of the best candidate."
                     ),
                 }
             )
@@ -2434,7 +2532,7 @@ class WorkflowRunner:
             self._emit(
                 "retry_contract_created",
                 node=node,
-                message="Створено цільовий контракт повторної спроби",
+                message="Created a targeted retry contract",
                 task_id=active_task_id or "flow",
                 failed_checks=list(retry_contract.get("failed_checks") or []),
                 protected_passed_checks=list(
@@ -2510,9 +2608,9 @@ class WorkflowRunner:
                 "retry_variant_ids": retry_variant_ids,
                 "frozen_variants": frozen_variants,
                 "instruction": (
-                    "Спочатку виконай обов'язкові рішення користувача. Із must_fix "
-                    "виконай усе, що їм не суперечить. Не змінюй прийняті області. "
-                    "Після перевірки атомарно онови candidate_path."
+                    "Follow binding user decisions first. Address every item in must_fix "
+                    "that is consistent with them. Preserve accepted areas. "
+                    "After validation, update candidate_path atomically."
                 ),
             }
         if user_note:
@@ -2553,7 +2651,7 @@ class WorkflowRunner:
                     )
                 except (OSError, ValueError) as exc:
                     raise WorkflowError(
-                        f"Не вдалося оновити локальне UI-навчання: {exc}"
+                        f"Could not update local UI learning data: {exc}"
                     ) from exc
                 self.checkpoint.learning_event_ids.append(event_id)
                 data["learning"] = {
@@ -2564,7 +2662,7 @@ class WorkflowRunner:
                 self._emit(
                     "ui_learning_updated",
                     node=node,
-                    message=f"Локальні UI-знання оновлено: {profile_path}",
+                    message=f"Local UI knowledge updated: {profile_path}",
                     event_id=event_id,
                     log_path=str(log_path),
                     profile_path=str(profile_path),
@@ -2574,20 +2672,20 @@ class WorkflowRunner:
     def _upstream_node_of_kind(
         self, node_id: str, kind: str
     ) -> FlowNode | None:
-        """Знайти найближчу ноду вказаного типу вгору по графу."""
+        """Find the nearest upstream node of the specified type."""
         seen: set[str] = set()
-        stack = [edge.source for edge in self.workflow.incoming(node_id)]
-        while stack:
-            current = stack.pop(0)
+        queue = deque(edge.source for edge in self._graph.incoming(node_id))
+        while queue:
+            current = queue.popleft()
             if current in seen:
                 continue
             seen.add(current)
-            node = self.workflow.find(current)
+            node = self._graph.find(current)
             if node is None:
                 continue
             if node.kind == kind:
                 return node
-            stack.extend(edge.source for edge in self.workflow.incoming(current))
+            queue.extend(edge.source for edge in self._graph.incoming(current))
         return None
 
     def _execute_calibrator(
@@ -2598,8 +2696,8 @@ class WorkflowRunner:
         workspace: Path,
         codex: CodexAdapter | None,
     ) -> NodeResult:
-        """Після K-го відхилення зупинити Flow і зібрати рекомендації."""
-        manager = next(iter(self.workflow.nodes_of_kind("tasks_manager")), None)
+        """Stop the Flow after the Kth rejection and collect recommendations."""
+        manager = next(iter(self._graph.nodes_of_kind("tasks_manager")), None)
         task_id = ""
         task_title = ""
         if manager is not None:
@@ -2618,12 +2716,12 @@ class WorkflowRunner:
             self._emit(
                 "calibration_skipped",
                 node=node,
-                message="AutoSkip увімкнено — аналіз ефективності пропущено",
+                message="AutoSkip is on. Skipping effectiveness analysis.",
             )
             return NodeResult(
                 node.id,
                 "success",
-                text="Optimizer пропущено через AutoSkip",
+                text="Optimizer skipped because AutoSkip is on",
                 data={
                     "action": "auto_skip",
                     "task_id": task_id,
@@ -2646,7 +2744,7 @@ class WorkflowRunner:
             return NodeResult(
                 node.id,
                 "success",
-                text="Калібрацію завершено",
+                text="Calibration complete",
                 data={
                     "action": action,
                     "task_id": task_id,
@@ -2664,14 +2762,14 @@ class WorkflowRunner:
                 "calibration_skipped",
                 node=node,
                 message=(
-                    f"Відхилення {attempt} з {threshold} — даємо Flow "
-                    "спробувати ще раз"
+                    f"Rejection {attempt} of {threshold}. Allowing the Flow "
+                    "to try again"
                 ),
             )
             return NodeResult(
                 node.id,
                 "success",
-                text=f"Відхилення {attempt} з {threshold}",
+                text=f"Rejection {attempt} of {threshold}",
                 data={
                     "action": "wait",
                     "attempt": attempt,
@@ -2698,7 +2796,7 @@ class WorkflowRunner:
         ]
         reviewed_nodes: list[FlowNode] = []
         for node_id in configured_ids:
-            reviewed = self.workflow.find(node_id)
+            reviewed = self._graph.find(node_id)
             if reviewed is not None and reviewed not in reviewed_nodes:
                 reviewed_nodes.append(reviewed)
         if not reviewed_nodes:
@@ -2774,8 +2872,8 @@ class WorkflowRunner:
         analysis_context.update(
             {
                 "skills_used": "\n".join(f"- {name}" for name in used)
-                or "Агент не відкрив жодного скіла",
-                "skills_catalogue": catalogue or "Каталог порожній",
+                or "The agent did not open any skills",
+                "skills_catalogue": catalogue or "Empty catalog",
                 "task_prompt": task_prompt,
                 "node_instructions": str(
                     executor.config.get("instructions", "") if executor else ""
@@ -2786,7 +2884,7 @@ class WorkflowRunner:
                 "generated_files": "\n".join(
                     f"- {path}" for path in generated
                 )
-                or "Файлів не зафіксовано",
+                or "No files recorded",
                 "reviewed_nodes": json.dumps(
                     reviewed_payload, ensure_ascii=False, indent=2
                 ),
@@ -2797,7 +2895,7 @@ class WorkflowRunner:
         self._emit(
             "calibration_started",
             node=node,
-            message="Аналізую скіли й готую рекомендації",
+            message="Analyzing skills and preparing recommendations",
         )
         payload: Any = None
         analysis_error = ""
@@ -2823,14 +2921,14 @@ class WorkflowRunner:
         except RunCancelled:
             raise
         except Exception as exc:
-            LOGGER.exception("Аналіз калібрації не вдався")
+            LOGGER.exception("Calibration analysis failed")
             analysis_error = str(exc)
-            # Мовчазний збій тут коштував запуску: користувач бачив звіт без
-            # жодної рекомендації і не знав, що аналізу взагалі не було.
+            # A silent failure left the user looking at an empty report
+            # without knowing that the analysis had never run.
             self._emit(
                 "calibration_failed",
                 node=node,
-                message=f"Аналіз Optimizer не виконано: {exc}",
+                message=f"Optimizer analysis could not run: {exc}",
             )
 
         report = parse_report(
@@ -2838,7 +2936,7 @@ class WorkflowRunner:
             node_id=node.id,
             node_title=node.title,
             task_id=task_id,
-            task_title=task_title or "Активне завдання",
+            task_title=task_title or "Active task",
             workflow_name=self.workflow.name,
             attempt=attempt,
             threshold=threshold,
@@ -2863,7 +2961,7 @@ class WorkflowRunner:
                 node_review = by_id.get(reviewed.id) or NodeOptimizationReview(
                     node_id=reviewed.id,
                     node_title=reviewed.title,
-                    summary="Аналіз не повернув рекомендацій для цієї ноди.",
+                    summary="The analysis returned no recommendations for this node.",
                 )
                 node_review.node_title = reviewed.title
                 normalized_reviews.append(node_review)
@@ -2894,12 +2992,12 @@ class WorkflowRunner:
             str(review.get("user_note") or "").strip()
         )
         question = (
-            f"Користувач надіслав правки до «{report.task_title}» — "
-            "перегляньте рекомендації Optimizer"
+            f"The user requested changes to “{report.task_title}” — "
+            "review the Optimizer recommendations"
             if feedback_triggered
             else (
-                f"Рев'ювер відхилив «{report.task_title}» — "
-                "перегляньте рекомендації"
+                f"The reviewer rejected “{report.task_title}” — "
+                "review the recommendations"
             )
         )
         raise InterventionRequired(
@@ -2915,17 +3013,17 @@ class WorkflowRunner:
         )
 
     def outputs_steps_for(self, node: FlowNode | None) -> list[dict[str, Any]]:
-        """Кроки останнього ходу ноди, де видно відкриті скіли."""
+        """Steps from the node's last turn showing which skills were opened."""
         if node is None:
             return []
         return list(self.checkpoint.protocol_steps.get(node.id, []))
 
     def bounded_steps_for(self, node: FlowNode | None) -> list[dict[str, Any]]:
-        """Кроки ноди в межах бюджета аналізу.
+        """Fit the node's steps into the analysis budget.
 
-        Транспорт Codex відмовляє на вході понад 1 МіБ, і робив це мовчки:
-        Optimizer лишався без жодної рекомендації. Свіжі кроки цінніші за
-        давні, тож бюджет витрачаємо з кінця.
+        The Codex transport silently rejected inputs over 1 MiB, so the
+        Optimizer produced no recommendations. Recent steps matter more than
+        older ones. Spend the budget starting at the end.
         """
         steps = self.outputs_steps_for(node)
         kept: list[dict[str, Any]] = []
@@ -2944,8 +3042,8 @@ class WorkflowRunner:
                 {
                     "kind": "notice",
                     "summary": (
-                        f"Ранніх кроків не показано: {dropped} — "
-                        "не вміщалися в ліміт транспорту"
+                        f"Earlier steps omitted: {dropped} — "
+                        "they would exceed the transport limit"
                     ),
                     "detail": {},
                 },
@@ -2955,20 +3053,20 @@ class WorkflowRunner:
     def _record_file_ledger(
         self, node_id: str, mutations: list[dict[str, Any]]
     ) -> None:
-        """Зберегти журнал мутацій останнього проходу ноди.
+        """Save the mutation log for the latest pass through this node.
 
-        Раніше кожен прохід дописувався до попередніх, тож нода, яка створює
-        тисячі файлів, роздувала чекпоінт без межі — а сам ledger читається
-        лише як аудит останньої роботи.
+        Appending every pass made checkpoints grow without bound for nodes
+        creating thousands of files. The ledger is only used to audit
+        the most recent work.
         """
         self.checkpoint.file_ledgers[node_id] = list(mutations)
 
     @staticmethod
     def _template_variables(template: str) -> set[str]:
-        """Кореневі імена, які шаблон уже підставляє сам.
+        """Root names already substituted by the template.
 
-        `{{work}}` і `{{work.candidate_path}}` однаково означають, що `work`
-        у промпті вже є.
+        `{{work}}` and `{{work.candidate_path}}` both mean that `work`
+        is already present in the prompt.
         """
         return {
             match.split(".", 1)[0]
@@ -2978,11 +3076,11 @@ class WorkflowRunner:
 
     @staticmethod
     def _expects_json(node: FlowNode) -> bool:
-        """Чи справді нода обіцяла структуровану відповідь.
+        """Whether the node explicitly requires a structured response.
 
-        Це та сама умова, за якою `_compose_agent_prompt` вимагає JSON у
-        промпті. Розбір відповіді має йти рівно за нею, інакше текстова нода
-        втрачає свій `response`.
+        Match the condition that makes `_compose_agent_prompt` request
+        JSON. Response parsing must use the same rule or a text node
+        will lose its `response`.
         """
         if str(node.config.get("output_format", "text")) == "json":
             return True
@@ -3002,7 +3100,7 @@ class WorkflowRunner:
                         output[key] = {
                             "omitted_from_prompt": True,
                             "entry_count": len(item),
-                            "note": "Повний ledger збережено в runtime checkpoint.",
+                            "note": "The full ledger is in the runtime checkpoint.",
                         }
                     elif key in {"_generated_files", "_modified_files"} and isinstance(
                         item, list
@@ -3020,6 +3118,13 @@ class WorkflowRunner:
 
         return compact(inputs)
 
+    @staticmethod
+    def _thread_scope(node: FlowNode, task_id: str) -> str:
+        source = str(node.config.get("thread_source", "")) or node.id
+        if node.config.get("memory") == "task_thread":
+            return f"{source}:{task_id or 'flow'}"
+        return source
+
     def _execute_agent(
         self,
         node: FlowNode,
@@ -3031,11 +3136,11 @@ class WorkflowRunner:
         extra_attachments: list[Path] | None = None,
     ) -> NodeResult:
         if codex is None:
-            raise WorkflowError("Codex не ініціалізовано")
-        # `photoshop_required` — повний контракт Builder-ноди (preflight плюс
-        # validate_psd кандидата). `photoshop_preflight` — лише «Photoshop є»:
-        # ним користуються концепт-ноди, які малюють через COM, але віддають
-        # variant manifest, а не один кінцевий .psd.
+            raise WorkflowError("Codex is not initialized")
+        # `photoshop_required` is the full Builder contract (preflight plus
+        # validate_psd on the candidate). `photoshop_preflight` checks only “Photoshop availability”:
+        # Concept nodes use it to draw through COM and return a
+        # variant manifest instead of a single final .psd file.
         if bool(node.config.get("photoshop_required", False)) or bool(
             node.config.get("photoshop_preflight", False)
         ):
@@ -3049,14 +3154,14 @@ class WorkflowRunner:
                         "type": "photoshop_attention",
                         "reason": str(exc),
                         "question": (
-                            "Photoshop недоступний. Виправте встановлення або "
-                            f"ресурси й повторіть ноду «{node.title}»."
+                            "Photoshop is unavailable. Check the installation or "
+                            f"resources, then retry the node “{node.title}”."
                         ),
                     }
                 ) from exc
         artifact_before = self._required_artifact_state(node, workspace)
 
-        self._stage(node, 2, "Формування промпту та вкладень")
+        self._stage(node, 2, "Building the prompt and attachments")
         context = dict(context)
         user_requirements = self._active_user_requirements(node)
         context["user_requirements"] = user_requirements
@@ -3076,7 +3181,7 @@ class WorkflowRunner:
                     f"output={item.config.get('output_format', 'control')}"
                     for item in self.workflow.nodes
                     if item.id in downstream_ids and item.id != node.id
-                ) or "Наступних блоків немає"
+                ) or "No downstream nodes"
             else:
                 context["flow_chain"] = self.workflow.describe_chain(node.id)
             if not str(context.get("entry_prompt", "")).strip():
@@ -3107,6 +3212,7 @@ class WorkflowRunner:
 
         task_id = self._active_task_id_for(node)
         qa_packet_payload: dict[str, Any] = {}
+        packet_path: Path | None = None
         if node.kind == "task_reviewer" and bool(
             node.config.get("deterministic_qa_enabled", False)
         ):
@@ -3134,10 +3240,10 @@ class WorkflowRunner:
                 "missing_files": list(qa_packet_payload["missing_files"]),
             }
 
-        # Перелік файлів роздуває промпт однаково для будь-якої ноди, не лише
-        # для QA: агентові потрібні кількість і зразок, а не тисяча шляхів.
-        # Стискається саме вигляд у промпті — самі дані течуть по ребрах
-        # повними.
+        # Any node can have a huge list of files. Give the agent a count
+        # and a sample instead of thousands of paths.
+        # Compact only the prompt representation. Edges still carry
+        # the complete data.
         if bool(node.config.get("compact_review_inputs", True)):
             compact_inputs = self._compact_review_inputs(
                 inputs,
@@ -3158,7 +3264,7 @@ class WorkflowRunner:
         instruction_sections = [instructions]
         if node.kind == "task_reviewer":
             instruction_sections.append(
-                "# Правила перевірки QA-відповіді у FlowAI\n"
+                "# FlowAI rules for validating QA responses\n"
                 + task_review_contract_rules(
                     max(0, min(100, int(node.config.get("pass_threshold", 80))))
                 )
@@ -3181,16 +3287,16 @@ class WorkflowRunner:
                 for key in ("analysis_path", "file_count", "library_sha256")
             }
             instruction_sections.append(
-                "# Перевірений кеш UI-референсів\n"
-                f"Усі {reference_receipt['file_count']} референсів уже були "
-                "проаналізовані один раз. SHA-256 бібліотеки: "
-                f"{reference_receipt['library_sha256']}. Не запускай повторний "
-                "аналіз усієї теки й не перечитуй усі вихідні картинки. "
-                "Прочитай записаний analysis_path як основу стилю відповідно до "
-                "закріпленого skill modern-ui. Вихідні "
-                "референси дозволено відкривати лише точково для конкретного "
-                "порівняння; тека джерела доступна тільки для читання. Сам текст "
-                "аналізу навмисно не дублюється в контекст кожного ходу.\n\n"
+                "# Verified UI reference cache\n"
+                f"All {reference_receipt['file_count']} references have already been "
+                "analyzed once. Library SHA-256: "
+                f"{reference_receipt['library_sha256']}. Do not repeat the "
+                "analysis of the entire folder or reread every source image. "
+                "Use the saved analysis_path as your style reference, following "
+                "the pinned modern-ui skill. Open original "
+                "references only for specific comparisons. "
+                "Treat the source directory as read-only. The analysis text "
+                "is intentionally omitted from each turn's context.\n\n"
                 "reference_analysis_receipt:\n"
                 + json.dumps(compact_receipt, ensure_ascii=False, indent=2)
             )
@@ -3228,8 +3334,8 @@ class WorkflowRunner:
                     or [],
                     "previous_review": legacy_review,
                     "instruction": (
-                        "Виправ лише artifact issues. system_issues належать "
-                        "рушію FlowAI; не редагуй progress/status вручну."
+                        "Fix only artifact issues. The FlowAI engine owns "
+                        "system_issues. Do not edit progress/status manually."
                     ),
                     "upgraded_from_legacy_retry": True,
                 }
@@ -3291,8 +3397,8 @@ class WorkflowRunner:
                 "retry_contract_upgraded",
                 node=node,
                 message=(
-                    "Старі QA-правки перетворено на машинний retry contract; "
-                    "engine_state пункти вилучено з роботи Executor"
+                    "Converted previous QA feedback into a machine-readable retry contract. "
+                    "Removed engine_state items from the Executor's work"
                 ),
                 task_id=task_id or "flow",
                 contract_path=str(contract_path),
@@ -3310,27 +3416,27 @@ class WorkflowRunner:
                         "task_id": task_id,
                         "regressions": regressions,
                         "question": (
-                            "Захищений артефакт, який уже пройшов QA, змінився. "
-                            "Flow зупинено до повторного запуску Executor."
+                            "A protected artifact that passed QA has changed. "
+                            "Flow stopped before restarting the Executor."
                         ),
                     }
                 )
             instruction_sections.append(
-                "# Машинний контракт повторної спроби\n"
-                "Працюй лише над failed_checks і лише з editable_files/regions. "
-                "Не змінюй protected_passed_checks та immutable_files. Перед "
-                "дорогою ітеративною операцією назви target check, output і metric. "
-                "Зупини алгоритм при досягненні acceptance threshold або коли "
-                "немає meaningful improvement; регулярно зберігай best candidate.\n\n"
+                "# Machine-readable retry contract\n"
+                "Work only on failed_checks within editable_files/regions. "
+                "Preserve protected_passed_checks and immutable_files. Before "
+                "an expensive iterative operation, specify the target check, output and metric. "
+                "Stop when the acceptance threshold is reached or when there "
+                "is no meaningful improvement. Save the best candidate regularly.\n\n"
                 + json.dumps(retry_contract, ensure_ascii=False, indent=2)
             )
         operation_policy = node.config.get("operation_policy")
         if node.kind == "executor" and isinstance(operation_policy, dict):
             instruction_sections.append(
-                "# Політика ітеративних операцій\n"
-                "Жорсткого ліміту часу немає, але кожен локальний пошук має "
-                "дотримуватись цього operation budget, підтримувати early-stop, "
-                "no-improvement patience, cancel і versioned best checkpoint:\n"
+                "# Iterative operation policy\n"
+                "There is no hard time limit. Each local search must "
+                "follow this operation budget and support early stopping, "
+                "no-improvement patience, cancellation and versioned checkpoints of the best result:\n"
                 + json.dumps(operation_policy, ensure_ascii=False, indent=2)
             )
         operation_intent_path: Path | None = None
@@ -3353,15 +3459,15 @@ class WorkflowRunner:
             )
             operation_intent_path.parent.mkdir(parents=True, exist_ok=True)
             instruction_sections.append(
-                "# Обов'язковий operation intent\n"
-                "Перед запуском Python-скрипта для ітеративного пошуку створи "
-                "цей JSON через файловий інструмент (не запускай shell для його "
-                "створення). Рушій перевірить його до старту дорогої команди:\n"
+                "# Required operation intent\n"
+                "Before running a Python script for iterative search, create "
+                "this JSON with a file tool. Do not use a shell to create it. "
+                "The engine will validate it before starting the expensive command:\n"
                 f"{operation_intent_path}\n\n"
-                "Поля: target_check (лише з failed_checks), input_files, "
+                "Fields: target_check (only from failed_checks), input_files, "
                 "output_files, metric, acceptable_threshold, max_operations, "
-                "no_improvement_patience, checkpoint_every і "
-                "retry_contract_hash. Output не може бути immutable."
+                "no_improvement_patience, checkpoint_every and "
+                "retry_contract_hash. The output cannot be immutable."
             )
         instructions = "\n\n".join(instruction_sections)
         input_character_limit = max(
@@ -3375,19 +3481,19 @@ class WorkflowRunner:
         input_character_count = len(prompt) + len(instructions)
         if input_character_count > input_character_limit:
             raise WorkflowError(
-                f"Вхід ноди «{node.title}» має {input_character_count} символів; "
-                f"ліміт {input_character_limit}. Скоротіть source_path/шаблон або "
-                "увімкніть compact_review_inputs, не запускаючи завеликий виклик."
+                f"Input for node “{node.title}” contains {input_character_count} characters. "
+                f"The limit is {input_character_limit}. Shorten source_path or the template, or "
+                "enable compact_review_inputs before retrying."
             )
-        # Про переповнення контексту треба знати до того, як транспорт
-        # відмовить: тоді ще є куди рости і що скоротити.
+        # Warn about growing inputs before the transport rejects them,
+        # while there is still room to reduce the context.
         if input_character_count > input_character_limit * CONTEXT_BUDGET_WARNING_RATIO:
             self._emit(
                 "context_budget_warning",
                 node=node,
                 message=(
-                    f"Вхід ноди зайняв {input_character_count} символів із "
-                    f"{input_character_limit} — контекст росте"
+                    f"Node input uses {input_character_count} of "
+                    f"{input_character_limit} characters. Context is growing."
                 ),
                 task_id=task_id,
                 input_characters=input_character_count,
@@ -3397,10 +3503,7 @@ class WorkflowRunner:
             )
 
         memory = str(node.config.get("memory", "thread"))
-        thread_source = str(node.config.get("thread_source", "")) or node.id
-        thread_scope = thread_source
-        if memory == "task_thread":
-            thread_scope = f"{thread_source}:{task_id or 'flow'}"
+        thread_scope = self._thread_scope(node, task_id)
         resume_id = (
             self.checkpoint.thread_ids.get(thread_scope, "")
             if memory in {"thread", "task_thread"}
@@ -3412,15 +3515,31 @@ class WorkflowRunner:
             else {}
         )
 
+        cache: JsonArtifactCache | None = None
+        if node.kind == "prompt_reviewer" and bool(node.config.get("prompt_cache_enabled", False)):
+            cache = JsonArtifactCache(workspace, "prompt-cache")
+        elif node.kind == "task_reviewer" and bool(node.config.get("qa_cache_enabled", False)):
+            cache = JsonArtifactCache(workspace, "qa-cache")
+
         attachment_fingerprints: list[dict[str, Any]] = []
-        for attachment in attachments:
+        fingerprint_inputs = []
+        if cache is not None or node.kind == "task_reviewer":
+            fingerprint_inputs = [item for item in attachments if item != packet_path]
+            for skill in node.config.get("skills", []):
+                if isinstance(skill, dict) and skill.get("path"):
+                    path = Path(str(skill["path"])).expanduser()
+                    if not path.is_absolute():
+                        path = workspace / path
+                    fingerprint_inputs.append(path / "SKILL.md" if path.is_dir() else path)
+        # The QA packet contains volatile attempt/mtime fields. Its content
+        # identity is already captured separately by packet_hash.
+        for attachment in dict.fromkeys(fingerprint_inputs):
             try:
                 stat = attachment.stat()
                 attachment_fingerprints.append(
                     {
                         "path": str(attachment),
                         "size": stat.st_size,
-                        "mtime_ns": stat.st_mtime_ns,
                         "sha256": runtime_file_sha256(attachment),
                     }
                 )
@@ -3434,24 +3553,28 @@ class WorkflowRunner:
                 "task_id": task_id,
                 "prompt": prompt,
                 "instructions": instructions,
+                "model": node.config.get("model"),
+                "reasoning_effort": node.config.get("reasoning_effort"),
+                "skills": node.config.get("skills") or [],
+                "sandbox": node.config.get("sandbox"),
+                "strict": node.config.get("strict_review_contract"),
                 "attachments": attachment_fingerprints,
                 "qa_packet_hash": qa_packet_payload.get("packet_hash", ""),
+                # Text-only agent outputs need a new judgment on retry. Do not
+                # reuse a verdict across attempts without identical file evidence.
+                "text_attempt": (
+                    self.checkpoint.iterations.get(node.id, 0)
+                    if node.kind == "task_reviewer" and not qa_packet_payload.get("files")
+                    else None
+                ),
                 "schema": node.config.get("output_schema") or {},
             }
         )
-        cache: JsonArtifactCache | None = None
-        if node.kind == "prompt_reviewer" and bool(
-            node.config.get("prompt_cache_enabled", False)
-        ):
-            cache = JsonArtifactCache(workspace, "prompt-cache")
-        elif node.kind == "task_reviewer" and bool(
-            node.config.get("qa_cache_enabled", False)
-        ):
-            cache = JsonArtifactCache(workspace, "qa-cache")
         if cache is not None:
             cached = cache.load(f"{node.id}-{cache_identity}")
             if isinstance(cached, dict) and isinstance(cached.get("data"), dict):
                 cached_data = dict(cached["data"])
+                cached_data.pop("usage", None)
                 if node.kind == "task_reviewer":
                     try:
                         cached_data = normalize_task_review(
@@ -3474,9 +3597,9 @@ class WorkflowRunner:
                         "agent_cache_hit",
                         node=node,
                         message=(
-                            "Використано перевірений QA-кеш для незмінних файлів"
+                            "Reused verified QA results for unchanged files"
                             if node.kind == "task_reviewer"
-                            else "Використано підготовлений prompt для незмінного Task"
+                            else "Reused the prepared prompt for an unchanged task"
                         ),
                         cache_key=cache_identity,
                     )
@@ -3523,11 +3646,11 @@ class WorkflowRunner:
             ignore_runtime=True,
         )
 
-        self._stage(node, 3, "Підключення до моделі")
+        self._stage(node, 3, "Connecting to the model")
         self._emit(
             "agent_prompt",
             node=node,
-            message="Сформований промпт",
+            message="Assembled prompt",
             prompt=prompt,
             instructions=instructions,
             workspace=str(workspace),
@@ -3540,7 +3663,7 @@ class WorkflowRunner:
             input_character_limit=input_character_limit,
         )
 
-        self._stage(node, 4, "Виконання агентом")
+        self._stage(node, 4, "Agent working")
 
         validated_operation_intent: dict[str, Any] = {}
 
@@ -3604,8 +3727,8 @@ class WorkflowRunner:
                             "intent_path": str(operation_intent_path),
                             "errors": errors,
                             "question": (
-                                "Ітеративну команду зупинено до виконання: її "
-                                "ціль не підтверджена активним retry contract."
+                                "Blocked the iterative command before execution. Its "
+                                "target was not confirmed by the active retry contract."
                             ),
                         }
                     ) from exc
@@ -3621,7 +3744,7 @@ class WorkflowRunner:
                     "operation_started",
                     node=node,
                     message=(
-                        "Запущено перевірену операцію для "
+                        "Started a verified operation for "
                         f"{validated_operation_intent['target_check']}"
                     ),
                     task_id=task_id,
@@ -3635,13 +3758,13 @@ class WorkflowRunner:
             if progress:
                 self.checkpoint.active_operation.update(progress)
                 self.checkpoint.active_operation["last_progress_at"] = (
-                    datetime.now(UTC).isoformat()
+                    datetime.now(timezone.utc).isoformat()
                 )
                 self._emit(
                     "operation_progress",
                     node=node,
                     message=(
-                        f"Ітерація {progress['iteration']}"
+                        f"Iteration {progress['iteration']}"
                         + (
                             f"/{progress['max_iterations']}"
                             if progress.get("max_iterations")
@@ -3690,12 +3813,12 @@ class WorkflowRunner:
             on_activity=report,
         )
         if self._stop.is_set():
-            raise RunCancelled("Flow зупинено")
-        self._stage(node, 5, "Обробка відповіді агента")
+            raise RunCancelled("Flow stopped")
+        self._stage(node, 5, "Processing the agent response")
         self._last_steps = run.items
         self.checkpoint.protocol_steps[node.id] = list(run.items)
         for step in run.items:
-            kind = str(step.get("kind", "крок"))
+            kind = str(step.get("kind", "step"))
             summary = str(step.get("summary", "")).strip()
             if summary:
                 self._emit(
@@ -3707,7 +3830,7 @@ class WorkflowRunner:
         if run.thread_id and memory in {"thread", "task_thread"}:
             self.checkpoint.thread_ids[thread_scope] = run.thread_id
             self.checkpoint.thread_inputs[run.thread_id] = dict(run.delivered_inputs)
-            # Тред, який більше нікому не належить, нічого не пам'ятає.
+            # Forget the contents of a thread once no node owns it.
             live = set(self.checkpoint.thread_ids.values())
             self.checkpoint.thread_inputs = {
                 key: value
@@ -3736,24 +3859,24 @@ class WorkflowRunner:
                 "context_compacted",
                 node=node,
                 message=(
-                    f"Контекст {input_tokens} токенів перевищив soft limit "
-                    f"{soft_limit}; наступний хід почнеться у чистому task thread"
+                    f"Context of {input_tokens} tokens exceeded the soft limit "
+                    f"{soft_limit}. The next turn will start in a fresh task thread"
                 ),
                 task_id=task_id,
                 input_tokens=input_tokens,
                 soft_limit=soft_limit,
             )
 
-        # Текстова нода віддає доказ далі через `data.response`. Розбирати її
-        # відповідь як JSON не можна: будь-який фрагмент на кшталт
-        # `{"element_id": "E19"}` усередині звіту підмінив би собою всю
-        # відповідь, і наступна нода лишилася б без матеріалу.
+        # Text nodes forward evidence via `data.response`. Parsing
+        # their responses as JSON would let a fragment such as
+        # `{"element_id": "E19"}` inside a report replace the entire
+        # response, leaving the next node without the evidence.
         parsed = extract_json(run.text) if self._expects_json(node) else None
         text = run.text
         if node.kind == "task_reviewer":
             if not isinstance(parsed, dict) or "verdict" not in parsed:
                 contract_error = QAContractError(
-                    ["QA має повернути JSON із полем verdict"], parsed or run.text[:500]
+                    ["QA must return JSON with a verdict field"], parsed or run.text[:500]
                 )
             else:
                 try:
@@ -3777,20 +3900,20 @@ class WorkflowRunner:
                 self._emit(
                     "qa_contract_correction",
                     node=node,
-                    message="QA-відповідь суперечлива — виправляємо лише JSON contract",
+                    message="Contradictory QA response. Repairing only the JSON contract.",
                     errors=list(contract_error.errors),
                     attempt=correction_attempt,
                 )
                 correction_prompt = (
-                    "Виправ лише структуру та внутрішню узгодженість своєї "
-                    "попередньої QA-відповіді. Не перечитуй файли й не змінюй "
-                    "оцінку без логічної потреби. Поверни тільки JSON. Правила: "
+                    "Fix only the structure and internal consistency of your "
+                    "previous QA response. Do not reread files or change the "
+                    "assessment unless logically necessary. Return JSON only. Rules: "
                     + task_review_contract_rules(
                         max(0, min(100, int(node.config.get("pass_threshold", 80))))
                     )
-                    + "\n\nПомилки contract:\n- "
+                    + "\n\nContract errors:\n- "
                     + "\n- ".join(contract_error.errors)
-                    + "\n\nПопередня відповідь:\n"
+                    + "\n\nPrevious response:\n"
                     + run.text
                 )
                 correction = codex.run_agent(
@@ -3838,9 +3961,9 @@ class WorkflowRunner:
                         "errors": list(contract_error.errors),
                         "invalid_response": run.text[:4000],
                         "question": (
-                            "QA повернув некоректну або суперечливу відповідь "
-                            f"після {correction_attempt + 1} спроб. "
-                            "Flow призупинено, щоб не передати хибну оцінку далі."
+                            "QA returned an invalid or contradictory response "
+                            f"after {correction_attempt + 1} attempts. "
+                            "Flow paused to prevent an invalid assessment from reaching the next node."
                         ),
                     }
                 )
@@ -3880,8 +4003,8 @@ class WorkflowRunner:
                     "mutations": mutations,
                     "audit_path": str(report_path),
                     "question": (
-                        "Read-only нода змінила файли. Flow зупинено; зміни не "
-                        "прийняті та перелічені в audit report."
+                        "A read-only node changed files. Flow stopped. The changes "
+                        "were rejected and are listed in the audit report."
                     ),
                 }
             )
@@ -3902,7 +4025,7 @@ class WorkflowRunner:
                 )
             except (TypeError, ValueError) as exc:
                 raise WorkflowError(
-                    f"Concept contract порушено нодою «{node.title}»: {exc}"
+                    f"Concept contract violated by node “{node.title}”: {exc}"
                 ) from exc
             self.checkpoint.variant_manifests[node.id] = dict(data)
 
@@ -3911,7 +4034,7 @@ class WorkflowRunner:
                 declared_outputs = validate_declared_output_paths(data, workspace)
             except ValueError as exc:
                 raise WorkflowError(
-                    f"Нода «{node.title}» порушила межі проєкту: {exc}"
+                    f"Node “{node.title}” exceeded the project boundary: {exc}"
                 ) from exc
             if isinstance(data, dict) and declared_outputs:
                 data = dict(data)
@@ -3923,17 +4046,18 @@ class WorkflowRunner:
 
         generated_files = [entry["path"] for entry in ledger["generated"]]
         modified_files = [entry["path"] for entry in ledger["modified"]]
+        if mutations or node.id in self.checkpoint.file_ledgers:
+            self._record_file_ledger(node.id, mutations)
+        if mutations and node.kind == "executor":
+            self._mark_qa_score_pending(node, task_id)
         if isinstance(data, dict) and (generated_files or modified_files):
             data = dict(data)
             data["_generated_files"] = generated_files
             data["_modified_files"] = modified_files
-            # Повний ledger лишається у чекпоінті як аудит. У `data` його
-            # немає навмисно: його ніхто не читає, зате він тече в промпти,
-            # події та журнал запуску — саме так виріс промпт на 3.38 млн
-            # символів. Хто працює з файлами, бере `_generated_files`.
-            self._record_file_ledger(node.id, mutations)
-            if node.kind == "executor":
-                self._mark_qa_score_pending(node, task_id)
+            # Keep the full ledger in the checkpoint for auditing. No consumer
+            # reads it from `data`, where it would be copied into prompts,
+            # events and run logs. This once inflated a prompt to 3.38 million
+            # characters. File consumers use `_generated_files`.
 
         if retry_contract and retry_contract.get("retry_contract_hash"):
             regressions = protected_artifact_regressions(retry_contract, workspace)
@@ -3946,8 +4070,8 @@ class WorkflowRunner:
                         "task_id": task_id,
                         "regressions": regressions,
                         "question": (
-                            "Executor змінив артефакт, який уже пройшов QA. "
-                            "Повний Visual QA не запущено; виправте regression."
+                            "The Executor changed an artifact that had already passed QA. "
+                            "Full Visual QA was skipped. Fix the regression."
                         ),
                     }
                 )
@@ -4004,7 +4128,7 @@ class WorkflowRunner:
         return NodeResult(node.id, "success", text=text, data=data)
 
     # ------------------------------------------------------------------
-    # Допоміжне
+    # Helpers
     # ------------------------------------------------------------------
 
     @staticmethod
@@ -4013,14 +4137,6 @@ class WorkflowRunner:
         if not path.is_absolute():
             path = workspace / path
         return path.resolve()
-
-    @staticmethod
-    def _file_sha256(path: Path) -> str:
-        digest = sha256()
-        with path.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(chunk)
-        return digest.hexdigest().upper()
 
     def _required_artifact_state(
         self, node: FlowNode, workspace: Path
@@ -4055,7 +4171,7 @@ class WorkflowRunner:
             return data
         if not isinstance(data, dict):
             raise WorkflowError(
-                f"Нода «{node.title}» має повернути JSON з інформацією про артефакт"
+                f"Node “{node.title}” must return JSON describing the artifact"
             )
 
         enriched = dict(data)
@@ -4063,13 +4179,13 @@ class WorkflowRunner:
         if protected_raw:
             protected = self._resolved_file(protected_raw, workspace)
             if not protected.is_file():
-                raise WorkflowError(f"Захищений вихідний файл зник: {protected}")
+                raise WorkflowError(f"Protected source file is missing: {protected}")
             expected_hash = str(node.config.get("protected_source_sha256", "")).strip()
             if expected_hash:
-                actual_hash = self._file_sha256(protected)
+                actual_hash = runtime_file_sha256(protected)
                 if actual_hash.casefold() != expected_hash.casefold():
                     raise WorkflowError(
-                        f"Нода «{node.title}» змінила захищений оригінал: {protected}"
+                        f"Node “{node.title}” modified a protected original: {protected}"
                     )
 
         if not required_raw and not photoshop_required:
@@ -4083,7 +4199,7 @@ class WorkflowRunner:
             ).strip()
             if not reported_raw:
                 raise WorkflowError(
-                    f"Нода «{node.title}» має повернути candidate_path створеного PSD"
+                    f"Node “{node.title}” must return candidate_path for the PSD it created"
                 )
             try:
                 required = workspace_child(workspace, reported_raw)
@@ -4091,10 +4207,10 @@ class WorkflowRunner:
                 raise WorkflowError(str(exc)) from exc
             if required.suffix.casefold() != ".psd":
                 raise WorkflowError(
-                    f"Нода «{node.title}» має повернути справжній .psd: {required}"
+                    f"Node “{node.title}” must return a real .psd file: {required}"
                 )
         if protected is not None and required == protected:
-            raise WorkflowError("Вихідний артефакт не може перезаписувати оригінал")
+            raise WorkflowError("The output artifact cannot overwrite the original")
         reported_raw = str(
             enriched.get("candidate_path") or enriched.get("output_path") or ""
         ).strip()
@@ -4102,25 +4218,25 @@ class WorkflowRunner:
             reported = local_output_path(reported_raw, workspace, ARTIFACTS_DIR)
             if reported != required:
                 raise WorkflowError(
-                    f"Нода «{node.title}» повідомила неправильний шлях артефакта: "
-                    f"{reported}. Очікується: {required}"
+                    f"Node “{node.title}” reported an incorrect artifact path: "
+                    f"{reported}. Expected: {required}"
                 )
         if not required.is_file():
             raise WorkflowError(
-                f"Нода «{node.title}» не створила обов'язковий артефакт: {required}"
+                f"Node “{node.title}” did not create the required artifact: {required}"
             )
 
         try:
             stat = required.stat()
-            artifact_hash = self._file_sha256(required)
+            artifact_hash = runtime_file_sha256(required)
         except OSError as exc:
             raise WorkflowError(
-                f"Не вдалося зафіксувати артефакт «{required}»: {exc}"
+                f"Could not record the artifact “{required}”: {exc}"
             ) from exc
         current_state = stat.st_mtime_ns, stat.st_size, stat.st_ino
         if before_state is not None and current_state == before_state:
             raise WorkflowError(
-                f"Нода «{node.title}» не оновила артефакт цього проходу: {required}"
+                f"Node “{node.title}” did not update the artifact on this pass: {required}"
             )
         enriched["candidate_path"] = str(required)
         enriched["output_path"] = str(required)
@@ -4142,8 +4258,8 @@ class WorkflowRunner:
                         "reason": str(exc),
                         "candidate_path": str(required),
                         "question": (
-                            "PSD не пройшов повторне відкриття у Photoshop. "
-                            "Перевірте файл і повторіть PSD Builder."
+                            "Photoshop could not reopen the PSD. "
+                            "Check the file and rerun PSD Builder."
                         ),
                     }
                 ) from exc
@@ -4153,18 +4269,25 @@ class WorkflowRunner:
 
     @staticmethod
     def _verdict_from(inputs: dict[str, Any]) -> bool:
+        def parse(value: Any) -> bool:
+            if isinstance(value, bool):
+                return value
+            if isinstance(value, str) and value.strip().casefold() in {"true", "false"}:
+                return value.strip().casefold() == "true"
+            raise WorkflowError("Result expects an unambiguous true or false verdict")
+
         if "verdict" in inputs:
-            return bool(inputs["verdict"])
+            return parse(inputs["verdict"])
         for key in ("review", "task_review", "verdict_data"):
             candidate = resolve_path(inputs, f"{key}.verdict", default=None)
             if candidate is not None:
-                return bool(candidate)
+                return parse(candidate)
         for value in inputs.values():
             if isinstance(value, dict) and "verdict" in value:
-                return bool(value["verdict"])
+                return parse(value["verdict"])
         raise WorkflowError(
-            "Блок Result не отримав вердикт. Проведіть у нього з'єднання від "
-            "Task Reviewer (data → review або data.verdict → verdict)."
+            "Result did not receive a verdict. Connect it to "
+            "Task Reviewer (data → review or data.verdict → verdict)."
         )
 
     @staticmethod
@@ -4240,7 +4363,7 @@ class WorkflowRunner:
         self, node_id: str, kinds: tuple[str, ...]
     ) -> FlowNode | None:
         seen: set[str] = set()
-        frontier = [edge.source for edge in self.workflow.incoming(node_id)]
+        frontier = [edge.source for edge in self._graph.incoming(node_id)]
         found: dict[str, FlowNode] = {}
         while frontier:
             following: list[str] = []
@@ -4248,12 +4371,12 @@ class WorkflowRunner:
                 if current in seen:
                     continue
                 seen.add(current)
-                node = self.workflow.find(current)
+                node = self._graph.find(current)
                 if node is None:
                     continue
                 found.setdefault(node.kind, node)
                 following.extend(
-                    edge.source for edge in self.workflow.incoming(current)
+                    edge.source for edge in self._graph.incoming(current)
                 )
             for kind in kinds:
                 if kind in found:
@@ -4267,7 +4390,7 @@ class WorkflowRunner:
     def _resolve_criteria(self, node: FlowNode) -> str:
         reference = str(node.config.get("criteria_node", "")).strip()
         target = (
-            self.workflow.find(reference)
+            self._graph.find(reference)
             if reference
             else self._nearest_upstream(node.id, ("prompt_reviewer", "entry"))
         )
@@ -4306,7 +4429,7 @@ class WorkflowRunner:
 
     def _active_managed_task_attachments(self, target: FlowNode) -> list[str]:
         attachments: list[str] = []
-        for manager in self.workflow.nodes_of_kind("tasks_manager"):
+        for manager in self._graph.nodes_of_kind("tasks_manager"):
             if not self._is_forward_upstream(manager.id, target.id):
                 continue
             progress = self.checkpoint.task_progress.get(manager.id, {})
@@ -4328,15 +4451,15 @@ class WorkflowRunner:
         return attachments
 
     def _active_task_id_for(self, target: FlowNode) -> str:
-        for manager in self.workflow.nodes_of_kind("tasks_manager"):
-            if not self._is_forward_upstream(manager.id, target.id):
-                continue
+        if not self.checkpoint.task_progress:
+            return ""
+        for manager in self._graph.nodes_of_kind("tasks_manager"):
             task_id = str(
                 self.checkpoint.task_progress.get(manager.id, {}).get(
                     "active_task_id", ""
                 )
             )
-            if task_id:
+            if task_id and self._is_forward_upstream(manager.id, target.id):
                 return task_id
         return ""
 
@@ -4397,29 +4520,28 @@ class WorkflowRunner:
             "evaluated_artifact_hash": artifact_hash,
             "status": "current",
             "cached": bool(cached),
-            "evaluated_at": datetime.now(UTC).isoformat(),
+            "evaluated_at": datetime.now(timezone.utc).isoformat(),
             "issue_ids": issue_ids,
             "score_delta_explanation": explanation,
         }
         if not history or any(
             history[-1].get(key) != record.get(key)
-            for key in ("score", "verdict", "evaluated_artifact_hash")
+            for key in ("score", "verdict", "evaluated_artifact_hash", "status", "reviewer_node_id")
         ):
             history.append(record)
         self._emit(
             "qa_score_recorded",
             node=node,
             message=(
-                f"QA для Task {scope}: {record['score']}/100"
-                + (" (кеш)" if cached else "")
+                f"QA for task {scope}: {record['score']}/100"
+                + (" (cached)" if cached else "")
             ),
             **record,
         )
         return record
 
     def _mark_qa_score_pending(self, node: FlowNode, task_id: str) -> None:
-        if not task_id:
-            return
+        task_id = task_id or "flow"
         changed = False
         for record in self.checkpoint.qa_scores.get(task_id, []):
             if record.get("status") == "current":
@@ -4429,14 +4551,14 @@ class WorkflowRunner:
             self._emit(
                 "qa_score_pending",
                 node=node,
-                message=f"Task {task_id}: артефакт змінено, очікується повторний QA",
+                message=f"Task {task_id}: the artifact changed and needs another QA pass",
                 task_id=task_id,
                 score_status="pending",
             )
 
     def _is_forward_upstream(self, source_id: str, target_id: str) -> bool:
         seen: set[str] = set()
-        stack = [edge.target for edge in self.workflow.outgoing(source_id)]
+        stack = [edge.target for edge in self._graph.outgoing(source_id)]
         while stack:
             current = stack.pop()
             if current == target_id:
@@ -4444,10 +4566,10 @@ class WorkflowRunner:
             if current in seen:
                 continue
             seen.add(current)
-            current_node = self.workflow.find(current)
+            current_node = self._graph.find(current)
             if current_node is not None and current_node.kind == "result":
                 continue
-            stack.extend(edge.target for edge in self.workflow.outgoing(current))
+            stack.extend(edge.target for edge in self._graph.outgoing(current))
         return False
 
     def _compose_agent_prompt(
@@ -4481,8 +4603,8 @@ class WorkflowRunner:
                     incoming_prompt = retry
             if incoming_prompt is None:
                 raise WorkflowError(
-                    f"Нода «{node.title}» очікує вхідну змінну «prompt». "
-                    "Передайте text попередньої ноди у prompt."
+                    f"Node “{node.title}” expects the input variable “prompt”. "
+                    "Map the previous node's text to prompt."
                 )
             prompt = (
                 incoming_prompt.strip()
@@ -4493,13 +4615,13 @@ class WorkflowRunner:
             )
             if isinstance(incoming_prompt, dict):
                 prompt = (
-                    "Це структурований контракт повторного проходу. Спочатку "
-                    "виконай обов'язкові рішення користувача, потім усі сумісні "
-                    "must_fix і збережи вже прийняті частини.\n\n"
+                    "This is a structured retry contract. First follow binding "
+                    "user decisions, then address all compatible items in "
+                    "must_fix and preserve the accepted parts.\n\n"
                     + prompt
                 )
             if not prompt:
-                raise WorkflowError(f"Нода «{node.title}» отримала порожній промпт")
+                raise WorkflowError(f"Node “{node.title}” received an empty prompt")
             visible_inputs = {
                 key: value
                 for key, value in inputs.items()
@@ -4510,9 +4632,9 @@ class WorkflowRunner:
             prompt = render_template(
                 template, context, value_limit=PROMPT_VALUE_CHARACTER_LIMIT
             ).strip()
-            # Те, що шаблон уже підставив через {{…}}, не має лягати другим
-            # примірником у «# Вхідні дані»: на великому вході це подвоювало
-            # весь промпт.
+            # Do not repeat values already inserted via {{…}} in the
+            # “# Input data” section. With a large input, this used
+            # to double the prompt size.
             substituted = self._template_variables(template)
             visible_inputs = {
                 key: value
@@ -4523,7 +4645,7 @@ class WorkflowRunner:
         output_format = str(node.config.get("output_format", "text"))
         schema = node.config.get("output_schema") or {}
 
-        sections = ["# Завдання\n" + prompt]
+        sections = ["# Task\n" + prompt]
         requirements = self._normalized_requirements(
             context.get("user_requirements", [])
         )
@@ -4534,46 +4656,46 @@ class WorkflowRunner:
             sections.append(self._user_requirements_block(requirements))
         if visible_inputs:
             sections.append(
-                "# Вхідні дані\n"
+                "# Input data\n"
                 + stringify(visible_inputs, limit=PROMPT_VALUE_CHARACTER_LIMIT)
             )
         if workspace is not None:
-            folder_lines = [f"- Проєктна (єдина для запису): {workspace}"]
+            folder_lines = [f"- Project (only writable folder): {workspace}"]
             folder_lines.extend(
-                f"- Джерело (лише читання): {path}"
+                f"- Source (read-only): {path}"
                 for path in additional_workspaces or []
             )
-            sections.append("# Доступні робочі папки\n" + "\n".join(folder_lines))
+            sections.append("# Available working directories\n" + "\n".join(folder_lines))
             required_raw = str(node.config.get("required_output_path", "")).strip()
             if required_raw:
                 required = local_output_path(
                     required_raw, workspace, ARTIFACTS_DIR
                 )
                 sections.append(
-                    "# Обов'язковий вихідний артефакт\n"
-                    f"- Єдиний дозволений фінальний шлях: {required}\n"
-                    "- Не використовуй альтернативні назви на кшталт final_.png.\n"
-                    "- Запиши результат у тимчасовий файл у цій самій папці, "
-                    "перевір його, а потім атомарно заміни ним фінальний шлях.\n"
-                    "- Крок не буде прийнято, якщо цього файла немає після відповіді."
+                    "# Required output artifact\n"
+                    f"- Only permitted final path: {required}\n"
+                    "- Do not use alternative names such as final_.png.\n"
+                    "- Write the result to a temporary file in this directory, "
+                    "validate it, then replace the final file atomically.\n"
+                    "- The step will be rejected if the file is missing after your response."
                 )
             protected_raw = str(node.config.get("protected_source_path", "")).strip()
             if protected_raw:
                 protected = self._resolved_file(protected_raw, workspace)
                 sections.append(
-                    "# Захищений оригінал\n"
-                    f"Не змінюй і не перезаписуй: {protected}. "
-                    "FlowAI перевірить його SHA-256 після виконання."
+                    "# Protected original\n"
+                    f"Do not edit or overwrite {protected}. "
+                    "FlowAI will verify its SHA-256 after execution."
                 )
         if attachments:
             sections.append(
-                "# Прикріплені локальні файли\n"
+                "# Attached local files\n"
                 + "\n".join(f"- {item}" for item in attachments)
             )
         if output_format == "json" or schema:
             sections.append(
-                "# Формат відповіді\n"
-                "Поверни лише валідний JSON без Markdown-огорожі. Схема або приклад:\n"
+                "# Response format\n"
+                "Return only valid JSON without a Markdown fence. Schema or example:\n"
                 + json.dumps(
                     schema or {"result": "string"}, ensure_ascii=False, indent=2
                 )
@@ -4602,10 +4724,10 @@ class WorkflowRunner:
                     "source_dir": str(raw.get("source_dir") or ""),
                     "analysis_path": str(raw.get("analysis_path") or ""),
                     "question": (
-                        "Кеш аналізу UI-референсів відсутній або застарів. "
-                        "Flow поставлено на Pause · Attention: виконайте один "
-                        "контрольований повторний аналіз бібліотеки й оновіть "
-                        "manifest перед продовженням."
+                        "The UI reference analysis cache is missing or out of date. "
+                        "Flow paused for attention. Perform one "
+                        "controlled reanalysis of the library and update the "
+                        "manifest before resuming."
                     ),
                 }
             ) from exc
@@ -4614,7 +4736,7 @@ class WorkflowRunner:
             "reference_analysis_cache_hit",
             node=node,
             message=(
-                f"Використано готовий аналіз {receipt['file_count']} UI-референсів"
+                f"Reused the analysis of {receipt['file_count']} UI references"
             ),
             source_dir=receipt["source_dir"],
             analysis_path=receipt["analysis_path"],
@@ -4639,30 +4761,30 @@ class WorkflowRunner:
                 candidates.append(path)
         for path in candidates:
             if not path.is_dir():
-                raise WorkflowError(f"Додаткова робоча папка не існує: {path}")
+                raise WorkflowError(f"Additional working directory does not exist: {path}")
         return candidates
 
     @staticmethod
     def _compose_agent_instructions(node: FlowNode, workspace: Path) -> str:
         sections: list[str] = [
             (
-                "# Правило файлової архітектури Flow\n"
-                f"Тека цього Flow-проєкту: {workspace}. Усі нові файли, теки, "
-                "скрипти, тимчасові матеріали, звіти й фінальні артефакти створюй "
-                "лише всередині цієї теки. Додаткові робочі папки та абсолютні "
-                "шляхи поза нею є лише джерелами для читання: не змінюй їх і не "
-                "створюй там нічого. Якщо старий текст завдання вимагає зовнішній "
-                "output path, збережи еквівалент у підтеці artifacts цього проєкту "
-                "та поверни фактичний локальний шлях. Для службових скриптів "
-                "використовуй tools, для результатів — artifacts."
+                "# Flow file placement rules\n"
+                f"Flow project directory: {workspace}. Create all new files, directories, "
+                "scripts, temporary materials, reports and final artifacts "
+                "inside this directory. Additional working directories and absolute "
+                "paths outside the project are read-only sources. Do not modify them or "
+                "create anything there. If an older task requests an external "
+                "output path, save the equivalent under this project's artifacts directory "
+                "and return the actual local path. Store utility scripts "
+                "under tools and results under artifacts."
             )
         ]
         written = str(node.config.get("instructions", "")).strip()
         if written:
             sections.append(written)
-        # Закріплений скіл Codex відкриває сам. Той самий SKILL.md, вписаний ще
-        # й у файли інструкцій, приносить у контекст другий примірник того
-        # самого тексту — на кожному ході.
+        # Codex opens pinned skills automatically. Adding the same SKILL.md
+        # to the instruction files would insert a second copy of the
+        # same text into the context on every turn.
         pinned: set[Path] = set()
         for skill in node.config.get("skills", []):
             raw = str(skill.get("path", "")).strip() if isinstance(skill, dict) else ""
@@ -4674,19 +4796,19 @@ class WorkflowRunner:
                 path = workspace / path
             path = path.resolve()
             if path.suffix.casefold() not in {".md", ".markdown"}:
-                raise WorkflowError(f"Файл інструкцій має бути Markdown: {path}")
+                raise WorkflowError(f"The instructions file must be Markdown: {path}")
             if not path.is_file():
-                raise WorkflowError(f"Файл постійних інструкцій не знайдено: {path}")
+                raise WorkflowError(f"Persistent instructions file not found: {path}")
             if path in pinned:
                 continue
             try:
                 content = path.read_text(encoding="utf-8-sig").strip()
             except (OSError, UnicodeError) as exc:
                 raise WorkflowError(
-                    f"Не вдалося прочитати файл інструкцій {path}: {exc}"
+                    f"Could not read instructions file {path}: {exc}"
                 ) from exc
             if content:
-                sections.append(f"# Інструкції з {path.name}\n{content}")
+                sections.append(f"# Instructions from {path.name}\n{content}")
         return "\n\n".join(sections)
 
     # ------------------------------------------------------------------
@@ -4719,10 +4841,10 @@ class WorkflowRunner:
             return
         extra: dict[str, Any] = {}
         if node.kind == "result" and isinstance(result.data, dict):
-            extra["Гілка"] = str(result.data.get("branch", "")).upper()
-            extra["Вердикт"] = result.data.get("verdict")
+            extra["Branch"] = str(result.data.get("branch", "")).upper()
+            extra["Verdict"] = result.data.get("verdict")
             if result.data.get("reason"):
-                extra["Причина"] = result.data["reason"]
+                extra["Reason"] = result.data["reason"]
         self.protocol.record(
             node=node,
             iteration=iteration,
@@ -4759,11 +4881,11 @@ class WorkflowRunner:
         self._emit(
             "work_review_started",
             node=reviewer,
-            message="Work Reviewer аналізує протокол роботи",
+            message="Work Reviewer is analyzing the activity log",
         )
-        self._stage(reviewer, 1, "Підготовка протоколу роботи")
+        self._stage(reviewer, 1, "Preparing the activity log")
         started = time.perf_counter()
-        started_at = datetime.now(UTC).isoformat()
+        started_at = datetime.now(timezone.utc).isoformat()
         try:
             result = self._execute_agent(
                 reviewer,
@@ -4775,21 +4897,21 @@ class WorkflowRunner:
             )
         except RunCancelled:
             raise
-        except Exception as exc:  # noqa: BLE001 - аналіз не має валити весь запуск
+        except Exception as exc:  # noqa: BLE001 - an analysis failure must not interrupt the whole run
             self._emit(
                 "work_review_failed",
                 node=reviewer,
-                message=f"Не вдалося проаналізувати протокол: {exc}",
+                message=f"Could not analyze the activity log: {exc}",
             )
             return
 
         result.started_at = started_at
-        result.finished_at = datetime.now(UTC).isoformat()
+        result.finished_at = datetime.now(timezone.utc).isoformat()
         result.duration_seconds = round(time.perf_counter() - started, 3)
         iteration = self.checkpoint.iterations.get(reviewer.id, 0) + 1
         self._store(reviewer, result, iteration=iteration)
 
-        self._stage(reviewer, 6, "Збереження звіту Work Reviewer")
+        self._stage(reviewer, 6, "Saving the Work Reviewer report")
         report_path = str(reviewer.config.get("report_path", "")).strip()
         target = (
             local_output_path(report_path, workspace, REPORTS_DIR)
@@ -4802,7 +4924,7 @@ class WorkflowRunner:
             "work_review_finished",
             node=reviewer,
             result=result,
-            message=f"Аналіз роботи збережено: {target}",
+            message=f"Work analysis saved to {target}",
             report_path=str(target),
             protocol_path=str(protocol_path),
         )
@@ -4816,25 +4938,28 @@ class WorkflowRunner:
         **payload: Any,
     ) -> None:
         self.checkpoint.event_cursor += 1
-        event: dict[str, Any] = {
-            "type": event_type,
-            "timestamp": datetime.now(UTC).isoformat(),
-            "event_cursor": self.checkpoint.event_cursor,
-            **payload,
-        }
         if event_type == "agent_prompt":
             self._last_prompt = str(payload.get("prompt", ""))
             self._last_instructions = str(payload.get("instructions", ""))
             self._last_attachments = list(payload.get("attachments", []))
-        if node:
-            event["node_id"] = node.id
-            event["node_title"] = node.title
-        if result:
-            event["result"] = result.to_dict()
         LOGGER.info(
             "Engine event workflow=%r type=%s node=%s",
             self.workflow.name,
             event_type,
             node.id if node is not None else "-",
         )
-        self.on_event(event)
+        callback = self.on_event
+        if callback is None:
+            return
+        event: dict[str, Any] = {
+            "type": event_type,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "event_cursor": self.checkpoint.event_cursor,
+            **payload,
+        }
+        if node:
+            event["node_id"] = node.id
+            event["node_title"] = node.title
+        if result:
+            event["result"] = result.to_dict()
+        callback(event)

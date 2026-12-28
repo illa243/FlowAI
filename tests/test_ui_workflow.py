@@ -44,7 +44,7 @@ def test_game_ui_template_is_valid() -> None:
     assert workflow.find("ui-tasks").config["task_source"] == "input_once"
     assert workflow.find("asset-result").config["final_task_result"] is True
     assert workflow.find("variant-result").config["final_task_result"] is False
-    assert workflow.additional_folders == [r"C:\Users\illia\Desktop\UI_refs"]
+    assert workflow.additional_folders == [r"C:\FlowAI-Resources\UI_refs"]
     assert workflow.find("ui-planner").config["skills"][0]["name"] == "modern-ui"
     assert workflow.find("concept-executor").config["reference_cache"][
         "mode"
@@ -120,7 +120,7 @@ def test_reference_analysis_cache_detects_changed_source(tmp_path: Path) -> None
     config, _library_hash = _reference_cache_fixture(tmp_path)
     (tmp_path / "refs" / "A.png").write_bytes(b"changed-reference")
 
-    with pytest.raises(ReferenceAnalysisCacheError, match="змінився"):
+    with pytest.raises(ReferenceAnalysisCacheError, match="changed"):
         validate_reference_analysis_cache(config, tmp_path)
 
 
@@ -405,7 +405,7 @@ def test_declared_outputs_cannot_escape_project(tmp_path: Path) -> None:
     ) == [str(inside.resolve())]
     outside = tmp_path.parent / "outside.png"
     outside.write_bytes(b"outside")
-    with pytest.raises(ValueError, match="межі проєкту"):
+    with pytest.raises(ValueError, match="outside the project"):
         validate_declared_output_paths({"candidate_path": str(outside)}, tmp_path)
 
 
@@ -501,7 +501,7 @@ def test_variant_contract_preserves_frozen_hashes(tmp_path: Path) -> None:
     (tmp_path / "V01.png").write_bytes(b"tampered")
     tampered_variants = [dict(item) for item in second_variants]
     tampered_variants[0].pop("sha256", None)
-    with pytest.raises(ValueError, match="заморожений V01"):
+    with pytest.raises(ValueError, match="frozen variant V01"):
         verify_variant_manifest(
             {"round_id": "round-003", "variants": tampered_variants},
             tmp_path,
@@ -587,9 +587,9 @@ def test_asset_approval_labels_synthesis_png_separately_from_psd() -> None:
         }
     )
 
-    assert synthesis.windowTitle() == "Підтвердження Synthesis PNG"
-    assert synthesis.continue_button.text() == "Прийняти Synthesis PNG"
-    assert psd.windowTitle() == "Підтвердження PSD"
-    assert psd.continue_button.text() == "Прийняти PSD"
+    assert synthesis.windowTitle() == "Approve Synthesis PNG"
+    assert synthesis.continue_button.text() == "Accept Synthesis PNG"
+    assert psd.windowTitle() == "Approve PSD"
+    assert psd.continue_button.text() == "Accept PSD"
     synthesis.close()
     psd.close()

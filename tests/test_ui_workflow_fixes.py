@@ -1,4 +1,4 @@
-"""Чого Game UI Flow не робив: старт не з того кінця і надто широкі гальма."""
+"""Game UI Flow regressions in startup order and overbroad stop conditions."""
 
 from __future__ import annotations
 
@@ -30,11 +30,11 @@ def _runner(tmp_path: Path, *nodes: FlowNode, edges: list[FlowEdge] | None = Non
     return WorkflowRunner(workflow, project_path=tmp_path / "ui.flowai.json")
 
 
-# --- старт Flow -------------------------------------------------------------
+# --- Flow startup ---------------------------------------------------------
 
 
 def test_the_real_template_starts_only_at_its_entry() -> None:
-    """Синтетичний Flow цього не ловив — перевіряємо справжній шаблон."""
+    """Check the actual template because a synthetic Flow missed this case."""
 
     workflow = load_workflow(TEMPLATE)
     runner = WorkflowRunner(workflow, project_path=TEMPLATE)
@@ -61,7 +61,7 @@ def test_a_mid_chain_node_fed_only_by_results_waits_for_its_turn(
 
 
 def test_a_loop_head_no_entry_reaches_is_still_seeded(tmp_path: Path) -> None:
-    """Не перестаратися: петля без входу мусить лишитись стартовою."""
+    """A loop without an entry point must still be able to start."""
 
     entry = FlowNode.create("entry")
     executor = FlowNode.create("executor")
@@ -75,7 +75,7 @@ def test_a_loop_head_no_entry_reaches_is_still_seeded(tmp_path: Path) -> None:
     assert set(runner._initial_queue()) == {entry.id, executor.id}
 
 
-# --- що QA вважає непереборним ---------------------------------------------
+# --- QA conditions that cannot be overridden -----------------------------
 
 
 def test_a_visual_preference_without_severity_can_be_overridden() -> None:
@@ -85,7 +85,7 @@ def test_a_visual_preference_without_severity_can_be_overridden() -> None:
             {
                 "defect_id": "ROUND-CORNERS",
                 "category": "visual_preference",
-                "description": "Кути завеликі",
+                "description": "The corners are too large",
             }
         ],
     }
@@ -102,7 +102,7 @@ def test_an_explicit_blocking_severity_still_wins() -> None:
                 "defect_id": "ROUND-CORNERS",
                 "category": "visual_preference",
                 "severity": "blocking",
-                "description": "Кути завеликі",
+                "description": "The corners are too large",
             }
         ],
     }
@@ -113,7 +113,7 @@ def test_an_explicit_blocking_severity_still_wins() -> None:
 def test_asset_approval_offers_the_override_dialog_for_a_bare_preference(
     tmp_path: Path,
 ) -> None:
-    """Предиката мало: користувач має справді побачити діалог із override."""
+    """Check the actual override dialog as well as the predicate."""
 
     node = FlowNode.create("result")
     node.config.update(
@@ -130,7 +130,7 @@ def test_asset_approval_offers_the_override_dialog_for_a_bare_preference(
             {
                 "defect_id": "ROUND-CORNERS",
                 "category": "visual_preference",
-                "description": "Кути завеликі",
+                "description": "The corners are too large",
             }
         ],
     }
@@ -151,7 +151,7 @@ def test_a_technical_blocker_without_severity_still_blocks() -> None:
             {
                 "defect_id": "BROKEN-LINK",
                 "category": "technical_blocker",
-                "description": "Смарт-обʼєкт загублено",
+                "description": "Missing smart object",
             }
         ],
     }
@@ -160,7 +160,7 @@ def test_a_technical_blocker_without_severity_still_blocks() -> None:
     assert blocking_defect_ids(review) == ["BROKEN-LINK"]
 
 
-# --- що таке регресія -------------------------------------------------------
+# --- Regression detection ------------------------------------------------
 
 
 def _review(score: float, *defect_ids: str) -> dict:
@@ -188,7 +188,7 @@ def _guarded_result(tmp_path: Path) -> tuple[WorkflowRunner, FlowNode]:
 
 
 def test_a_lower_score_alone_is_not_a_regression(tmp_path: Path) -> None:
-    """Бали можуть просісти й через нові зауваження — це не регресія."""
+    """A new finding can lower the score without reintroducing an old defect."""
 
     runner, node = _guarded_result(tmp_path)
     runner._execute_result(
@@ -223,13 +223,13 @@ def test_a_defect_that_returns_after_being_fixed_is_a_regression(
     assert raised.value.request["regressed_defect_ids"] == ["A"]
 
 
-# --- звіт Photoshop ---------------------------------------------------------
+# --- Photoshop report ----------------------------------------------------
 
 
 def test_a_stale_photoshop_report_is_not_accepted_as_fresh(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Імʼя звіту залежить лише від шляху PSD, тож старий файл лежить на місці."""
+    """The report path depends only on the PSD path, so the old file still exists."""
 
     psd = tmp_path / "tasks" / "screen" / "psd" / "screen.psd"
     psd.parent.mkdir(parents=True)
@@ -257,14 +257,14 @@ def test_a_stale_photoshop_report_is_not_accepted_as_fresh(
         automation.validate_psd(psd)
 
 
-# --- мертвий конфіг ---------------------------------------------------------
+# --- Inactive settings ---------------------------------------------------
 
 
 def test_the_template_has_no_dead_attempt_limit() -> None:
-    """Порт exhausted ніде не зʼєднаний, тож лічильник спроб не працює.
+    """The attempt counter is inactive when the exhausted port has no connection.
 
-    Дефолт ноди чіпати нічого: він потрібен Flow, які цей порт заводять.
-    Питання лише в тому, щоб шаблон не перевизначав його на видиме 99.
+    Keep the node default for Flows that do connect this port.
+    The template should not override it with a visible 99.
     """
 
     workflow = load_workflow(TEMPLATE)

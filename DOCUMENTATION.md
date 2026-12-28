@@ -1,217 +1,226 @@
-# Документація FlowAI
+# FlowAI user guide
 
-Версія пакета **0.4.0**, формат Flow **2**. Звірено з поточним кодом
-**3 вересня 2026 року**. Точні поля JSON наведені у
-[специфікації для AI](FLOWAI_NODE_GUIDE.md); історичні плани — в
-[архіві](docs/README.md).
+FlowAI is a Windows desktop editor for Codex agent workflows. A Flow can
+coordinate separate tasks, review outputs, request corrections, pause for a
+decision and pick up from saved progress. This guide covers package **0.4.0**
+and Flow file format **2**.
 
-FlowAI — настільний редактор автоматизованих процесів із Codex-агентами.
-Блоки виконують роботу, перевіряють результат і визначають наступний крок.
-У програмі є **вісім типів блоків**. П’ять із них можуть викликати модель:
-Prompt Reviewer, Task Executor, Task Reviewer, Calibration Stop і Work Reviewer.
+See the [node and edge reference](FLOWAI_NODE_GUIDE.md) for JSON details and
+the [technical archive](docs/README.md) for dated design notes.
 
-## Зміст
+## Contents
 
-- [Встановлення та оновлення](#встановлення-та-оновлення)
-- [Вхід і моделі](#вхід-і-моделі)
-- [Інтерфейс і панелі](#інтерфейс-і-панелі)
-- [Проєкти та файли](#проєкти-та-файли)
-- [Створення Flow і GrillMe](#створення-flow-і-grillme)
-- [Типи блоків](#типи-блоків)
-- [Параметри агентів](#параметри-агентів)
-- [З’єднання та шаблони](#зєднання-та-шаблони)
-- [QA та повторні спроби](#qa-та-повторні-спроби)
-- [Пауза, зупинка та відновлення](#пауза-зупинка-та-відновлення)
-- [Skills і Deep research](#skills-і-deep-research)
-- [MCP-сервер](#mcp-сервер)
-- [Журнали, файли та статистика](#журнали-файли-та-статистика)
-- [Типові проблеми](#типові-проблеми)
-- [Розробка](#розробка)
-- [Поточні обмеження](#поточні-обмеження)
+- [Installation and updates](#installation-and-updates)
+- [Sign-in and models](#sign-in-and-models)
+- [Canvas and panels](#canvas-and-panels)
+- [Projects and files](#projects-and-files)
+- [Building a Flow and using GrillMe](#building-a-flow-and-using-grillme)
+- [Node types](#node-types)
+- [Agent settings](#agent-settings)
+- [Edges and templates](#edges-and-templates)
+- [QA and retries](#qa-and-retries)
+- [Pause, stop and recovery](#pause-stop-and-recovery)
+- [Skills and research](#skills-and-research)
+- [MCP server](#mcp-server)
+- [Logs, files and statistics](#logs-files-and-statistics)
+- [Troubleshooting](#troubleshooting)
+- [Development](#development)
+- [Limitations](#limitations)
 
-## Встановлення та оновлення
+## Installation and updates
 
-Потрібні Windows, PowerShell і Python 3.10+ у `PATH`. Для роботи моделей
-потрібні інтернет і доступ до Codex через профіль ChatGPT.
+You need Windows, PowerShell and Python 3.10 or later on `PATH`. Installing
+dependencies and calling remote models requires an internet connection.
+Sign in to a ChatGPT account with Codex access to run agents.
 
-У папці завантаженого репозиторію виконайте:
+Open PowerShell in the downloaded or cloned FlowAI folder.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-Інсталятор створює `.venv`, установлює FlowAI із залежностями, додає ярлик
-**FlowAI.lnk** у папку програми та меню «Пуск». Звичайний запуск:
-**FlowAI.lnk** або **start-flowai.cmd**. Консоль для цих способів не потрібна.
-Якщо `.venv` відсутня, CMD-скрипт викликає інсталятор.
+The installer creates `.venv`, installs FlowAI and its dependencies, and
+adds **FlowAI.lnk** in the application folder and the Start menu. Start
+FlowAI from a shortcut or **start-flowai.cmd** for a console-free session.
+The CMD launcher runs the installer if the virtual environment is missing.
 
-Для запуску з діагностикою у PowerShell:
+For diagnostic output, start from PowerShell.
 
 ```powershell
 .\.venv\Scripts\python.exe -m flowai
 ```
 
-Для оновлення Git-копії закрийте програму зі збереженням роботи, отримайте
-зміни та повторіть установлення:
+To update a Git checkout, first save your work and close FlowAI. Back up
+your projects separately. The installer does not back them up.
 
 ```powershell
 git pull --ff-only
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-Якщо Git повідомляє про локальні зміни чи розбіжність гілок, спочатку
-узгодьте їх. Інсталятор не є засобом резервного копіювання Flow-проєктів.
-Номер версії в цьому посібнику відповідає `pyproject.toml`; дата документації
-не означає створення нового релізу.
+If Git reports local edits or divergent branches, reconcile those changes
+before updating. The package version comes from `pyproject.toml`. Updating
+the documentation does not create a release.
 
-## Вхід і моделі
+## Sign-in and models
 
-Натисніть **Увійти в ChatGPT**, завершіть авторизацію у браузері та дочекайтеся
-оновлення профілю. **СКАСУВАТИ** припиняє поточну спробу входу. Натискання
-авторизованого профілю дозволяє вийти після підтвердження.
+Choose **Sign in to ChatGPT**, finish signing in through your browser and
+wait for the profile to refresh. **Cancel** stops the current sign-in attempt.
+Click a signed-in profile to request sign-out. Confirming ends the shared
+Codex session on the computer.
 
-```text
-FlowAI → локальний Codex SDK / app-server → вибрана модель
-```
+FlowAI uses the local Codex SDK and app server with your saved Codex
+sign-in. Model calls run in the cloud without a separate API key field.
+The profile indicator shows the smallest remaining quota as a percentage.
+Hover over it for individual windows and reset times. The profile refreshes
+at startup, after sign-in, after a Flow runs and every five minutes.
 
-FlowAI використовує збережений вхід Codex; окремого поля OpenAI API-ключа
-немає. Моделі працюють у хмарі. Доступність моделі та ліміти визначає
-підключений профіль, а не файл Flow.
+### Choose a node model
 
-Біля профілю показується найменший доступний залишок ліміту у відсотках.
-Підказка містить доступні вікна лімітів і час скидання. Дані оновлюються під
-час запуску, після входу та виконання Flow, а також кожні п’ять хвилин.
+1. Select Prompt Reviewer, Task Executor, Task Reviewer, Calibration Stop or
+   Work Reviewer on the canvas.
+2. In **Parameters**, click **Model** or the field beside it. Choose a model
+   or enter its exact ID manually. The node card shows your choice.
+3. Set **Reasoning** to an effort supported by that model. Save the Flow.
 
-Поле **Модель** у Parameters редаговане. Використовуйте ідентифікатор, який
-доступний вашому Codex; список у UI та довільний введений текст самі по собі
-не гарантують доступу. Те саме стосується рівня міркування.
+The menu reads visible entries from `models_cache.json` in `CODEX_HOME`
+or, by default, `%USERPROFILE%\.codex`. It checks for a changed catalog on
+opening and keeps the current selection. Hidden service entries are excluded.
+The calibration dialog uses the same list. If the catalog is unavailable,
+FlowAI offers the following built-in node choices.
 
-## Інтерфейс і панелі
-
-### Верхня панель і меню
-
-| Елемент | Дія |
+| Family | Model IDs |
 | --- | --- |
-| Settings | Назва Flow, папки й налаштування проєкту |
-| Edit Flow | Редагування поточного Flow через AI |
-| Run | Новий запуск або продовження збереженого прогресу |
-| Pause / Resume | Пауза виконання / продовження |
-| Stop | Переривання активного ходу зі збереженням прогресу |
-| Files | Файли поточного запуску, згруповані за блоками й проходами |
-| Stats | Статистика поточного або збережених запусків |
-| Профіль | Вхід, ліміти, вихід |
+| GPT-6.3 | `gpt-6.3-astra` |
+| GPT-6.2 | `gpt-6.2-astra`, `gpt-6.2-sol` |
+| GPT-6.1 | `gpt-6.1-terra`, `gpt-6.1-sol` |
+| GPT-6 | `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna` |
+| GPT-5.6 | `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna` |
 
-**Файл** містить створення, відкриття та збереження Flow. **Редагування** —
-скасування, повернення змін, видалення й показ усього графа. У **Запуск** є
-керування виконанням і відновлення прогресу. **Довідка** відкриває папку логів
-та вікно **Про FlowAI**.
+Existing Flows retain saved IDs, including custom values. The default for
+new agent nodes is `gpt-5.6-terra`. The account determines which models
+and effort levels can run. If a model is unavailable, select one your
+account supports.
 
-### Показ і відновлення панелей
+## Canvas and panels
 
-Меню **Вигляд** містить перемикачі **Проєкти**, **Ноди**, **Властивості**,
-**Журнал виконання**. Для повернення проєктів у видиму нижню панель є команда
-**Повернути панель проєктів униз**. Вона також прикріплює назад від’єднану
-панель; список проєктів зберігається.
+### Toolbar and menus
 
-Панелі можна перетягувати до будь-якого краю або від’єднувати в окремі вікна.
-Положення, розмір, прихований і плаваючий стан автоматично зберігаються
-невдовзі після зміни. Реєстр проєктів зберігається окремо.
-
-Списки проєктів і нод стають горизонтальними у широкій низькій панелі.
-Для панелі зверху чи знизу вузький маркер праворуч змінює ширину; подвійний
-клік повертає повну ширину. Зліва й справа працює звичайна межа з полотном.
-У плаваючої панелі є системна кнопка розгортання.
-
-Текст заголовків панелей проєктів, нод і журналу прихований для компактності.
-Панель властивостей має заголовок **Parameters**.
-
-### Полотно та Parameters
-
-Виберіть блок або зв’язок, щоб редагувати його властивості. Велике текстове
-поле можна розгорнути в окремий редактор; **Застосувати** повертає зміни,
-**Скасувати** залишає попереднє значення. Некоректний JSON позначається
-червоною рамкою й не замінює останню коректну конфігурацію.
-
-Під час роботи блок показує етап, час проходу, модель і міркування. Ітерації
-мають окремі таймери. Незмінні параметри активних нод блокуються; ліміти
-TRUE/FALSE і очікування підтвердження Result можна змінювати під час роботи.
-
-| Керування | Дія |
+| Control | Action |
 | --- | --- |
-| `Ctrl+N`, `Ctrl+O`, `Ctrl+S` | Новий Flow, відкрити, зберегти |
-| `Ctrl+Shift+S` | Зберегти як |
-| `Ctrl+Z`, `Ctrl+Y` | Скасувати / повернути зміну поточного проєкту |
-| `F2` | Перейменувати вибрану ноду або проєкт у списку |
-| `Delete`, `Backspace` | Видалити вибрані елементи графа |
-| Колесо миші | Масштаб полотна |
-| Затиснута права кнопка миші | Переміщення полотна |
-| Подвійний клік по зв’язку | Додати керовану точку вигину |
+| Settings | Edit the Flow name, folders and project settings |
+| Edit Flow | Ask AI to modify the current Flow |
+| Run | Start a new run or resume saved progress |
+| Pause / Resume | Wait at the next node boundary or continue |
+| Stop | Interrupt the active turn and save progress |
+| Files | Inspect files by node and pass |
+| Stats | Compare the current run with saved runs |
+| Profile | Sign in, inspect limits or sign out |
 
-## Проєкти та файли
+Use **File** for project actions, **Edit** for undo, redo, deletion and
+fitting the graph, **Run** for execution and recovery, and **Help** to
+open logs or **About FlowAI**.
 
-Кожне середовище має окремі граф, журнал, стани нод, checkpoint та історію
-редагування. Сірий індикатор — ще не завантажений проєкт,
-жовто-помаранчевий — завантажений у фоні, зелений — вибраний. Окрема іконка
-показує виконання, непрочитаний результат, помилку або очікування відповіді.
+### Show and recover panels
 
-Пошук фільтрує назви й шляхи. Контекстне меню дозволяє відкрити, перейменувати,
-зберегти, показати у Провіднику, вивантажити або прибрати проєкт зі списку.
-Прибирання зі списку не видаляє файл із диска. При відсутньому файлі запис
-залишається, а програма повідомляє про неможливість його відкрити.
+Use **View → Projects**, **Nodes**, **Properties** or **Run log** to toggle
+individual panels. **View → Restore project panel to bottom** makes the project
+list visible and docks it again. It preserves the list of projects.
 
-Після запуску список відновлюється, але проєкти завантажуються при виборі.
-Тоді FlowAI також шукає збережений незавершений запуск. Перемикання між
-проєктами не зупиняє активних Flow і не запускає їх заново.
+Drag panels to any side or detach them as separate windows. FlowAI saves
+panel positions, sizes, hidden state and floating state shortly after a
+change. The project registry is stored separately.
 
-### Одна тека на Flow
+The project and node lists switch to a horizontal layout in wide, shallow
+panels. For top or bottom panels, drag the narrow handle at the right to
+adjust width or double-click to restore full width. Side panels use the
+divider along the canvas. Floating panels have a native maximize button.
+The properties dock has the title **Parameters**. Other panels hide their
+title text to save room.
+
+### Edit the graph
+
+Select a node or an edge to edit its properties. Expand a large text field
+into a separate editor. **Apply** keeps changes and **Cancel** preserves the
+old value. A red outline marks invalid JSON. The last valid configuration
+stays in effect.
+
+Node cards show stage, elapsed time per pass, model and reasoning effort.
+Execution locks settings that cannot safely change mid-run. You can still
+adjust the TRUE and FALSE limits and Result confirmation while it runs.
+
+Choose **View → Animations → Smooth** for animated transitions or **Minimal**
+to reduce motion. Minimal mode retains elapsed times and execution status.
+
+| Shortcut or gesture | Action |
+| --- | --- |
+| `Ctrl+N`, `Ctrl+O`, `Ctrl+S` | New, open or save |
+| `Ctrl+Shift+S` | Save as |
+| `Ctrl+Z`, `Ctrl+Y` | Undo or redo in the current project |
+| `F2` | Rename the selected node or project in the list |
+| `Delete` or `Backspace` | Remove selected graph elements |
+| Mouse wheel | Zoom around the pointer |
+| Drag with the right mouse button | Pan |
+| Double-click an edge | Add a draggable control point |
+
+## Projects and files
+
+Every workspace has its own graph, log, node states, checkpoint and edit
+history. Gray marks an unloaded project, amber a loaded background project,
+and green the selection. A separate icon indicates a run, an unread result,
+an error or a pending decision.
+
+Search by project name or path. Right-click to open, rename, save, reveal in
+File Explorer, unload from memory or remove from the list. Removing a list
+entry leaves the project file on disk. A missing file remains listed with
+an error when you try to open it.
+
+On startup, FlowAI restores the list and loads each project when selected.
+It checks for unfinished progress at that point. Switching workspaces
+preserves any running background Flows.
+
+### One directory per Flow
 
 ```text
 my-flow/
 ├── my-flow.flowai.json
-├── artifacts/       результати агентів
-├── tools/           скрипти й допоміжні утиліти
-├── reports/         окремі звіти
-├── instructions/    локальні MD-інструкції, якщо потрібні
-├── .flowai/runtime/ службові кеші, аудити й маніфести
-└── runs/            журнали й checkpoint запусків
+├── artifacts/        intermediate and final results
+├── tools/            scripts and utilities
+├── reports/          reports spanning several runs
+├── instructions/     optional Markdown instructions
+├── .flowai/runtime/  caches, audits and manifests
+└── runs/             logs and checkpoints for individual runs
 ```
 
-Для збереженого Flow робочою текою запису є папка самого `.flowai.json`.
-Під час «Зберегти як» програма за потреби створює окрему однойменну теку.
-Поля `workspace` та `additional_folders` у Flow і нодах можуть вказувати
-додаткові джерела; вони не змінюють проєктну теку результатів.
+The directory containing the saved `.flowai.json` is the project's write
+root. **Save as** can create a matching subdirectory when needed. The
+`workspace` and `additional_folders` settings on the Flow or its nodes
+identify extra sources. These directories must exist. Treat them as read-only
+and save outputs in `artifacts/`. The runner can relocate legacy absolute
+output paths into the project. Check the actual path in the node's result.
 
-Додаткові папки повинні існувати. Інструкції Runner визначають зовнішні
-джерела як доступні для читання. Не налаштовуйте результат у папці вихідних
-даних: використовуйте `artifacts/`. Старі абсолютні шляхи в керованих
-Runner виходах можуть бути перенесені всередину проєкту; перевіряйте
-фактичний шлях у результаті ноди.
+### Agent access
 
-### Доступ агента
-
-| Режим | Призначення |
+| Mode | Use |
 | --- | --- |
-| `read-only` | Аналіз і QA без зміни файлів агентом |
-| `workspace-write` | Створення й редагування файлів проєкту |
-| `full-access` | Розширений доступ, якщо він потрібен зовнішнім інструментам |
+| `read-only` | Inspect files or review work without modifying files |
+| `workspace-write` | Create and edit project files |
+| `full-access` | Run tools that genuinely require broader access |
 
-Правило проєктної теки діє в інструкціях для всіх режимів; `full-access`
-не є технічною ізоляцією файлової системи. Перед його запуском UI показує
-окреме попередження. Журнали й checkpoint записує сама програма, зокрема й
-для read-only QA. Передавання вердикту між нодами не потребує файлового запису
-з боку агента.
+All modes receive instructions to stay in the project. Full access removes
+technical file-system isolation, so the UI requests confirmation first.
+FlowAI itself writes logs and checkpoints even for read-only reviewers.
+An agent can return a verdict over an edge without writing a file.
 
-## Створення Flow і GrillMe
+## Building a Flow and using GrillMe
 
-**Файл → Новий** пропонує стартову схему, порожній Flow або складання з AI.
-У AI-режимі опишіть очікуваний результат, папки та обмеження. GrillMe ставить
-уточнювальні питання перед побудовою. Composer використовує MCP FlowAI для
-створення й валідації графа.
+Choose **File → New** and select **Blank**, **Starter Flow** or **Build with
+AI**. For AI composition, describe the expected output, folders and
+constraints. GrillMe can clarify the request first. The authoring agent uses
+the FlowAI MCP server to build and validate the graph.
 
-**Edit Flow** працює з конкретним поточним файлом через чернетку. Перед
-передаванням його AI програма зберігає поточні зміни.
-
-Стартова схема:
+**Edit Flow** saves your current changes, loads the specific open project
+into a draft and edits that draft. The starter route is shown below.
 
 ```text
 Entry → Prompt Reviewer → Executor → Task Reviewer → Result
@@ -219,263 +228,257 @@ Entry → Prompt Reviewer → Executor → Task Reviewer → Result
                             └──────── FALSE ──────────┘
 ```
 
-У ній також є Work Reviewer без зв’язків. Для кількох задач початковим блоком
-може бути Tasks Manager без окремого Entry. Приклад:
-[review_loop.flowai.json](examples/review_loop.flowai.json).
+A disconnected Work Reviewer audits the run. For a sequence of independent
+tasks, start at Tasks Manager instead of adding another entry. See the
+[basic example](examples/review_loop.flowai.json).
 
-Перед новим Run можна пройти GrillMe: відповісти на питання, переглянути
-запропоновані зміни й застосувати їх або повернутися до редагування. Зміни
-постановки задачі входять до історії редагування; зберігайте їх у файл окремо.
+Before a new run, choose **Clarify with GrillMe** to answer one question at
+a time. Review the proposed edits, apply them or go back to editing. Prompt
+changes enter the project's undo history. Save the file to keep them.
 
-## Типи блоків
+## Node types
 
 ### Entry prompt
 
-Одноразове джерело `text`, початкового `json` і `attachments`. Для виконавця
-із `prompt_source: "input"` передавайте `text → prompt`, для цілого пакета —
-`data → input`. Підтримувані зображення надсилаються як локальні зображення,
-інші вкладення — як шляхи для інструментів агента.
+Supply `text`, initial `json` and `attachments` once. Map `text → prompt` for
+an executor with `prompt_source: "input"` or `data → input` for the entire
+packet. Supported images are sent as local images. The agent receives paths
+for other files so its tools can open them.
 
 ### Tasks Manager
 
-Видає одне активне завдання через `NEXT`; `DONE` означає завершення черги.
-Кожне завдання має стабільний ID, промпт і вкладення. В UI можна додавати й
-прибирати секції; порожні промпти не проходять валідацію.
+Define a queue of tasks with stable IDs, prompts and attachments. Add or
+remove task sections in Parameters. Empty static prompts fail validation.
+The manager sends one active task through **NEXT**. **DONE** signals the end
+of the queue and can feed a summary stage.
 
-Типовий маршрут: `NEXT → Executor → QA → Result`, `TRUE → Tasks Manager`,
-`FALSE → Executor`. Додатково `EXHAUSTED → Tasks Manager` дозволяє зафіксувати
-невдачу й продовжити чергу. Для фінального підсумку підключіть `DONE`.
+A common route is `NEXT → Executor → Task Reviewer → Result`. Connect
+`TRUE → Tasks Manager` and `FALSE → Executor`. Optionally connect
+`EXHAUSTED → Tasks Manager` to record failures and keep working on other tasks.
 
-Ефективний TRUE-ліміт Result для менеджера враховує кількість завдань.
-Передача `data.prompt → prompt` підходить прямому виконавцю; `data → input`
-передає повний пакет у Prompt Reviewer. Докладні поля стану та правила
-переходу наведені у [специфікації](FLOWAI_NODE_GUIDE.md#tasks-manager-tasks_manager).
+The effective TRUE limit for a connected manager accounts for the number of
+tasks. Use `data.prompt → prompt` when sending a task directly to an executor,
+or `data → input` to supply the complete packet to Prompt Reviewer.
+See [Tasks Manager](FLOWAI_NODE_GUIDE.md#tasks-manager-tasks_manager) for
+approved plans, frozen task snapshots and transition receipts.
 
 ### Prompt Reviewer
 
-Уточнює постановку задачі, враховуючи подальші блоки. Повертає JSON із
-`improved_prompt` і `notes`. `improved_prompt` також стає вихідним `text`.
-Доступні `{{entry_prompt}}` та `{{flow_chain}}`; за замовчуванням опис ланцюга
-компактний, а не повна копія конфігурації кожної ноди.
+Refine the task using `{{entry_prompt}}` and a compact downstream description
+in `{{flow_chain}}`. The response contains `improved_prompt` and `notes`.
+The improved prompt is also available as output `text`.
 
 ### Task Executor
 
-Виконує задачу й повертає текст або JSON за налаштуванням. Типово читає
-вхід `prompt` і має `workspace-write`. На повторі отримує `retry_context`
-із зауваженнями та даними попереднього результату.
+Execute the task and return text or JSON. By default this node reads
+`prompt` and has workspace-write access. On revision, use `retry_context`
+to supply feedback and the preceding result.
 
 ### Task Reviewer
 
-Перевіряє роботу за критеріями. **Блок-еталон** визначає джерело `criteria`;
-для черги можна явно вибрати Tasks Manager, щоб перевіряти активне завдання.
-Типовий доступ — `read-only`. Висновок обов’язково проходить перевірку
-узгодженості перед передаванням у Result.
+Check the work against the **Criteria node**. In a queue, choose Tasks
+Manager to evaluate the active task. The default access level is read-only.
+The engine checks the verdict for consistency before routing it to Result.
 
 ### Result
 
-Обирає `TRUE` чи `FALSE`, рахує проходи та за потреби чекає підтвердження.
-`template` і `save_path` формують та зберігають прийнятий результат на TRUE.
-Типові значення: `true_limit: 1`, `false_limit: 3`, `task_attempt_limit: 2`.
+Choose TRUE or FALSE, track pass counts, and optionally ask for confirmation.
+On TRUE, `template` renders the accepted result and `save_path` specifies an
+optional destination. Defaults are `true_limit: 1`, `false_limit: 3` and
+`task_attempt_limit: 2`.
 
-Третій вихід `EXHAUSTED` стосується бюджету активного завдання Tasks Manager.
-За підключеного виходу невдача фіксується, і черга може продовжитися. Без
-цього маршруту доступний діалог додавання спроб. Підсумковий запуск із
-невдалими завданнями позначається як виконаний із провалами.
+The yellow **EXHAUSTED** output handles tasks that exhaust their attempt
+budget. A connected route records the failure and lets the queue proceed.
+Otherwise a dialog offers more attempts. Check for **Completed with failures**
+after a queue finishes.
 
-Режими підтвердження: `standard`, `plan_approval`, `variant_selection`,
-`asset_approval`. У складному Flow проміжні Result мають
-`final_task_result: false`, щоб вибір концепту не завершив усе завдання.
-Остаточний Result створює запис про прийнятий перехід.
+Confirmation modes include `standard`, `plan_approval`, `variant_selection`
+and `asset_approval`. Give intermediate Result nodes `final_task_result: false`
+so choosing a concept does not finish the entire task. The final Result
+creates the accepted transition receipt.
 
 ### Calibration Stop
 
-Ставиться між Result.FALSE та Executor, аналізує невдалий прохід і пропонує
-правки інструкцій. `false_threshold` задає поріг, `auto_skip` пропускає
-аналіз без виклику моделі. Застосування змін потребує рішення у вікні
-калібрації. Повний опис і відмінності кнопок —
-[Калібрація Flow](guides/calibration.md).
+Insert this node between Result.FALSE and Task Executor to diagnose a failed
+pass and suggest changes. Set `false_threshold` to choose when the analysis
+runs. Use `auto_skip` to skip the model call. Review proposed edits before
+applying them. See [Calibration](guides/calibration.md) for the dialog's
+actions and cancellation behavior.
 
 ### Work Reviewer
 
-Бічний блок без портів; у Flow допускається один. Записує протокол усіх або
-вибраних нод, а після завершення аналізує його. Налаштування:
-`monitor_all`, `monitored_nodes`, `report_path`. Це спостерігач процесу;
-він не замінює Task Reviewer на маршруті приймання результату.
+Add at most one Work Reviewer and keep it disconnected. The engine logs
+selected nodes or all nodes, then requests an analysis after the main route
+finishes. Configure `monitor_all`, `monitored_nodes` and `report_path`.
+Keep Task Reviewer in the acceptance path even when using Work Reviewer.
 
-## Параметри агентів
+## Agent settings
 
-| Поле | Значення |
+| Field | Use |
 | --- | --- |
-| `model`, `reasoning_effort` | Модель і підтримуваний нею рівень міркування |
-| `instructions` | Постійні інструкції ролі |
-| `instruction_files` | Файли `.md` / `.markdown`, прочитані як інструкції |
-| `prompt_source` | `template` або `input` |
-| `prompt` | Шаблон запиту |
-| `output_format`, `output_schema` | Текст або JSON і очікувана структура |
-| `sandbox` | Рівень доступу |
-| `attachments` | Постійні вкладення ноди |
-| `skills` | Закріплені skills із назвами й локальними шляхами |
-| `workspace`, `additional_folders` | Додаткові джерела даних |
-| `retries` | Повтори технічних помилок |
-| `memory` | `thread`, `fresh` або `task_thread` |
+| `model`, `reasoning_effort` | Model ID and a supported effort level |
+| `instructions`, `instruction_files` | Role instructions and additional Markdown files |
+| `prompt_source`, `prompt` | Choose `template` or `input` and edit the prompt template |
+| `output_format`, `output_schema` | Text or JSON with the expected structure |
+| `sandbox` | File access policy |
+| `attachments` | Persistent node attachments |
+| `skills` | Pinned skill names and local paths |
+| `workspace`, `additional_folders` | Additional data sources |
+| `retries` | Technical failure retries |
+| `memory` | Thread reuse, fresh context or task-scoped history |
 
-`thread` продовжує тред блока; `fresh` створює новий для кожного виклику;
-`task_thread` ізолює контекст за ID завдання, зберігаючи історію його повторів.
-Після перевищення `context_soft_limit` наступний хід починається у чистому
-контексті. Ці механізми не скасовують файлові результати попередньої роботи.
+**Reuse thread** (`thread`) continues the node's conversation. **New thread
+every time** (`fresh`) resets context per call. **Thread per task**
+(`task_thread`) separates task IDs and retains the current task's retry history.
+When `context_soft_limit` is exceeded, the next turn can start with fresh
+context. Files already written remain on disk.
 
-Повтор технічної помилки (`retries`), виправлення структури QA
-(`qa_correction_attempts`) та доопрацювання через Result.FALSE — різні механізми.
-Параметр `timeout_seconds` вилучено зі схеми: він не встановлює часовий ліміт
-агента. Тривалі операції контролюються зупинкою та, за налаштуванням,
-лімітами ітерацій і відсутності покращення.
+Technical retries, QA JSON corrections and revisions through Result.FALSE
+have separate counters. The retired `timeout_seconds` field never limited
+SDK calls. Use Stop for a long-running operation or configure iteration and
+no-improvement limits.
 
-Текстові ноди зберігають відповідь у `data.response`, не підміняючи її випадковим
-JSON усередині тексту. Для структурованих нод Runner розбирає JSON. Великі входи
-можуть скорочуватися для транспорту; докази слід зберігати у файлах і передавати
-посиланнями. Точні додаткові поля — у [довіднику](FLOWAI_NODE_GUIDE.md#спільні-параметри-агентів).
+Text nodes preserve their answer in `data.response` even when a JSON fragment
+appears within the prose. Structured nodes parse JSON. Large prompt inputs
+may be shortened to fit transport limits. Save full evidence in files and
+pass their paths. See [shared agent settings](FLOWAI_NODE_GUIDE.md#shared-agent-settings).
 
-## З’єднання та шаблони
+## Edges and templates
 
-Потягніть вихідний порт до входу або послідовно клацніть обидва. У Parameters
-зв’язку налаштуйте мапінг. Подвійний клік додає точку вигину; вона змінює лише
-геометрію, а не порядок роботи.
+Drag an output to an input or click the two ports in order. Select the edge
+to edit its mapping under **Parameters**. Double-click to add a bend point.
+Bend points change drawing geometry only.
 
-| Поле зв’язку | Приклад |
+| Edge field | Examples |
 | --- | --- |
 | `source_port` | `out`, `next`, `done`, `true`, `false`, `exhausted` |
 | `source_path` | `text`, `data`, `data.improved_prompt`, `data.retry_context`, `$` |
 | `target_variable` | `prompt`, `work`, `review`, `criteria`, `input` |
 | `condition` | `source.status == "success"` |
-| `transform` | Шаблон із `{{value}}` |
+| `transform` | A template containing `{{value}}` |
 
-Практичні мапінги: `Executor.data → QA.work`, `QA.data → Result.review`,
-`Result.false:data.retry_context → Executor.prompt`. Якщо QA перевіряє результат,
-не прокладайте паралельного переходу виконавця до наступного етапу в обхід QA.
+For reviewed work, connect `Executor.data → QA.work`, `QA.data → Result.review`
+and `Result.false:data.retry_context → Executor.prompt`. Only release accepted
+work on Result.TRUE. A parallel edge to the next stage could bypass review.
 
-Шаблони підтримують `{{inputs}}`, `{{criteria}}`, `{{work}}`, іменовані входи й
-вкладені шляхи на кшталт `{{plan.steps}}`. Доступні також дані Workflow,
-підсумок GrillMe й номер ітерації. Умови обчислює обмежений інтерпретатор
-виразів у `flowai/templating.py`, а не довільний Python-код.
+Templates can reference `{{inputs}}`, `{{criteria}}`, `{{work}}`, named
+inputs, nested values such as `{{plan.steps}}`, workflow data, the GrillMe
+summary and the iteration number. Conditions use the restricted expression
+interpreter in `flowai/templating.py`.
 
-Runner виконує чергу послідовно всередині одного Flow. Незалежні вхідні пакети
-можуть запустити ту саму ноду окремими проходами; зв’язок не є автоматичним
-бар’єром очікування всіх гілок. Зворотні маршрути проходять через Result.
+The scheduler runs one node at a time inside a Flow. Independent input packets
+can schedule separate passes through the same node. An incoming edge does not
+automatically wait for every other branch. Route loops through Result.
 
-## QA та повторні спроби
+## QA and retries
 
-### Коректний вердикт
+### Valid verdicts
 
-Новий Task Reviewer типово використовує `strict_review_contract: true`,
-`pass_threshold: 80`, `qa_correction_attempts: 1`. Приклад прийнятого результату:
+New reviewers default to `strict_review_contract: true`, `pass_threshold: 80`
+and `qa_correction_attempts: 1`. A passing review might look like this.
 
 ```json
 {
   "verdict": true,
   "score": 95,
-  "reason": "Обов’язкові вимоги перевірено, джерела підтверджують висновки",
+  "reason": "The required checks passed and the sources support the conclusions.",
   "must_fix": [],
   "issues": [],
   "checks": [{"check_id": "sources", "status": "pass"}]
 }
 ```
 
-`verdict` — boolean, `score` — ціле 0–100. TRUE потребує оцінки не нижче
-порога, порожнього `must_fix`, відсутності failed checks і блокувальних issues.
-FALSE повинен містити issue або `system_error`; старі `reason`/`must_fix`
-можуть нормалізуватися у структуровані issues для сумісності.
+Use a boolean `verdict` and an integer `score` from 0 through 100. TRUE requires
+a passing score, an empty `must_fix`, no failed checks and no blocking issues.
+FALSE needs an issue or `system_error`. The engine can normalize older
+`reason` and `must_fix` values into structured issues.
 
-Issue блокує приймання, якщо:
+An issue blocks acceptance if either of the following applies.
 
-- `severity` — `blocking`, `blocker`, `critical` або `error`; **або**
-- `category` — `missing_requirement`, `technical_blocker` або `visual_mismatch`.
+- `severity` is `blocking`, `blocker`, `critical` or `error`.
+- `category` is `missing_requirement`, `technical_blocker` or `visual_mismatch`.
 
-Отже, `category: "missing_requirement"` блокує результат навіть із
-`severity: "warning"`. Невиконану вимогу треба повернути на доопрацювання.
-Необов’язкову пораду, яка не є порушенням вимог, можна описати в `reason`.
+A missing requirement blocks the result even at warning severity. Use
+`reason` for optional advice when all requirements are met.
 
-### Некоректна відповідь QA
+### Invalid QA responses
 
-Runner спочатку просить QA виправити структуру й узгодженість JSON у межах
-`qa_correction_attempts`. Якщо це не допомагає, зберігає паузу
-`invalid_qa_contract`. У відкритому вікні видно помилки та фрагмент відповіді.
+The runner first asks QA to repair its JSON structure and consistency within
+`qa_correction_attempts`. If it cannot, the Flow pauses with
+`invalid_qa_contract`. The dialog shows validation errors and an excerpt.
 
-**Повторити QA** повертає поточну QA-ноду до виконання із збереженими входами
-та поясненням помилки; можна дописати власну інструкцію. Це не є прийманням
-попереднього вердикту. Закриття цього вікна через X/Esc зберігає паузу;
-**Зупинити Flow** залишає прогрес доступним для продовження.
+**Retry QA** returns to the current reviewer with its saved inputs and a
+description of the errors. You may add instructions. The rejected verdict
+cannot advance the graph. Close the dialog or press Esc to keep the pause,
+or use **Stop Flow** to save resumable progress.
 
-### Захист повторних проходів
+### Retry safeguards
 
-За ввімкнених відповідних параметрів FlowAI формує `retry_context` із
-зауваженнями, стабільними ID дефектів, невдалими перевірками та файлами, які
-дозволено змінювати. Прийняті файли можуть захищатися SHA-256.
+When configured, `retry_context` carries feedback, stable defect IDs, failed
+checks and editable files or regions. SHA-256 hashes can protect accepted files.
 
-`retry_guard_enabled` зупиняє автоматичні повтори за повторними дефектами або
-регресією. `operation_intent_required` перевіряє план ітеративної операції;
-`operation_policy` задає бюджет і відсутність покращення. Кеші prompt/QA та
-детерміновані перевірки працюють лише за відповідної конфігурації нод.
+`retry_guard_enabled` pauses on a repeated defect or the return of a fixed
+defect. A lower score alone does not establish a regression.
+`operation_intent_required` checks planned iterative operations against the
+contract. `operation_policy` defines iteration and no-improvement limits.
+Prompt and QA caching and deterministic checks depend on node settings.
 
-Для UI-сценаріїв існують контракти чотирьох PNG-варіантів, вибір концептів і
-перевірка PSD через Photoshop. [UI-шаблон](examples/game_ui_workflow.flowai.json)
-потребує власних референсів, skills, налаштованих шляхів і Photoshop.
+The [Game UI example](examples/game_ui_workflow.flowai.json) uses four PNG
+variants, concept selection and a Photoshop PSD check. Replace sample paths
+under `C:\FlowAI-Resources` with your reference directory and local skill.
+Set `source_dir`, `manifest_path`, `analysis_path` and `library_sha256` to match
+your own reference cache. Configure Photoshop before the first concept turn.
 
-## Пауза, зупинка та відновлення
+## Pause, stop and recovery
 
-| Дія | Поведінка |
+| Action | Effect |
 | --- | --- |
-| Pause | Запитує паузу; активна робота може завершуватися до точки очікування |
-| Resume | Продовжує ручну паузу |
-| Stop | Перериває активний turn, повертає незавершену ноду в чергу та зберігає checkpoint |
-| Run за наявності прогресу | Дозволяє продовжити збережений запуск або почати новий |
-| Відновити прогрес з останнього журналу | Відбудовує доступний стан із журналу запуску |
-| Відкинути збережений прогрес | Прибирає стан продовження окремою дією; артефакти залишаються |
+| Pause | Wait at a node boundary after current work finishes |
+| Resume | Release a manual pause |
+| Stop | Interrupt the active turn, requeue the unfinished node and save the checkpoint |
+| Run with saved progress | Offer to resume or start over |
+| Restore progress from latest log | Reconstruct available state from the run log |
+| Discard saved progress | Remove resume state and keep generated artifacts |
 
-Checkpoint містить чергу, входи, результати, стани завдань, лічильники та ID
-тредів. Він записується на диск на межах виконання. Після перезапуску виберіть
-проєкт, щоб FlowAI відновив очікування або запропонував продовження.
-Завершені ноди не потрібно повторювати для звичайного продовження checkpoint.
+The checkpoint includes the queue, inputs, outputs, task states, counters and
+thread IDs. FlowAI writes it at execution boundaries. After restarting, select
+the project to recover an outstanding decision or resume from the saved point.
+Ordinary resume preserves completed work.
 
-Result може чекати підтвердження, додаткових спроб або рішення щодо повторних
-дефектів. Закриття через X/Esc вікна підтвердження Result або Retry Attention
-залишає Flow на паузі. Діалог ліміту та Calibration Stop мають власну поведінку:
-зокрема **Зупинити Flow** або відхилення у Calibration Stop скасовує запуск і
-прибирає його checkpoint. Для збереження калібраційної паузи не завершуйте її
-як скасування; дивіться [опис калібрації](guides/calibration.md).
+Result may wait for confirmation, additional attempts or a decision about
+recurring defects. Closing Result confirmation or Retry Attention with X or
+Esc keeps the pause. The limits dialog and Calibration Stop have separate
+actions. **Closing or canceling Calibration Stop removes its checkpoint.**
+Read the [calibration actions](guides/calibration.md#choose-an-action) first.
 
-Під час закриття програми з активними Flow з’являється запит на зупинку зі
-збереженням. Сон або блокування Windows переводить роботу в кероване
-очікування; після пробудження/розблокування вона продовжується. Це не відновлює
-зовнішні служби, якщо вони розірвали з’єднання чи відхилили запит.
+Closing FlowAI while Flows are active offers to stop and save them. Windows
+sleep or lock suspends progress until wake or unlock. A remote service may
+still disconnect or reject a request during that time.
 
-## Skills і Deep research
+## Skills and research
 
-У полі **Скіли** можна закріпити локальні skills; вони передаються SDK як
-`SkillInput`. Локальний каталог FlowAI сканує `%USERPROFILE%\.codex\skills`
-і вкладені системні skills. Наявність plugin у Codex не гарантує, що його
-skill з кешу plugin автоматично з’явиться в цьому списку.
+Use **Skills** to pin local skills. The SDK receives them as `SkillInput`.
+FlowAI scans `%USERPROFILE%\.codex\skills` and its system skills. Skills from
+a plugin cache may be absent from the local list.
 
-Альтернатива — **MD-інструкції** (`instruction_files`). Вкажіть наявний
-`SKILL.md` або проєктну копію інструкцій. Відносні шляхи обчислюються від
-проєктної теки. Додайте також потрібні файли, на які посилається skill.
-MD-інструкції не встановлюють інструменти, plugin чи доступ до сервісів.
+Use **Markdown instructions** (`instruction_files`) to attach a readable
+`SKILL.md` or a project copy. Relative paths start at the project directory.
+Include any files those instructions depend on. Markdown text alone does not
+install tools or grant service access.
 
-У FlowAI немає окремого типу ноди або перемикача Deep research. Дослідницький
-процес можна скласти зі звичайних Executor/QA, підключивши відповідні
-інструкції й перевіривши доступні пошукові інструменти Codex. Це не окрема
-інтеграція API Deep Research. Дивіться
-[покроковий довідник](guides/deep-research.md).
+For a research Flow, configure ordinary executor and reviewer nodes and check
+which tools the Codex environment provides. There is no dedicated Deep Research
+switch or API connector. See the [research guide](guides/deep-research.md).
 
-## MCP-сервер
+## MCP server
 
-FlowAI постачає stdio-сервер для складання й редагування Flow:
+Start the bundled stdio authoring server from the repository root.
 
 ```powershell
 .\.venv\Scripts\python.exe -m flowai.mcp
 ```
 
-Приклад налаштувань для MCP-клієнта з JSON-конфігурацією
-(замініть `C:/tools/FlowAI` власним шляхом):
+For a client that uses JSON, adapt the installation path in this configuration.
 
 ```json
 {
@@ -488,108 +491,107 @@ FlowAI постачає stdio-сервер для складання й реда
 }
 ```
 
-Клієнти можуть мати інший формат конфігурації; команда та аргументи лишаються
-тими самими. Сервер не є HTTP-службою і не має вебсторінки керування.
+Clients can use different configuration formats with the same executable and
+arguments. The server communicates over standard input and output. It has no
+HTTP control panel.
 
-Основні групи інструментів: опис типів нод; створення/завантаження чернетки;
-редагування нод, завдань і зв’язків; автоматичне компонування; валідація й
-збереження; пошук Flow; читання довідників. `save_flow` валідує граф перед
-записом. Сервер не запускає дослідження: виконання запускається у FlowAI.
+Discover node schemas, create or load drafts, edit nodes and tasks, connect
+edges, lay out the graph and validate it. `save_flow` validates before writing.
+Start the resulting Flow from the desktop application.
 
-Файли `guides/*.md` автоматично доступні через `list_guides` і `read_guide`.
-Для точного поточного переліку викличте MCP discovery або прочитайте
-`flowai/mcp/server.py`.
+Use `list_guides` and `read_guide` to access `guides/*.md`. Inspect the tool
+list through MCP discovery or `flowai/mcp/server.py`.
 
-## Журнали, файли та статистика
+## Logs, files and statistics
 
 ```text
-runs/<час-запуску>/
-├── flowai-run.json          події, результати й статус запуску
-├── flowai-checkpoint.json   стан продовження, поки він потрібен
-├── work-review.md           якщо є Work Reviewer
-├── work-review-report.md    аналіз Work Reviewer
-└── calibration.json         якщо виконувалася калібрація
+runs/<start-time>/
+├── flowai-run.json          events, results and run status
+├── flowai-checkpoint.json   resume state while needed
+├── work-review.md           activity log if Work Reviewer is present
+├── work-review-report.md    Work Reviewer analysis
+└── calibration.json         calibration report when applicable
 ```
 
-Звичайне продовження використовує ту саму папку запуску. Статуси включають
-успіх, невдачу, зупинку та `paused_attention`. Checkpoint і журнал не є
-резервною копією всіх артефактів.
+Resuming normally reuses the same run directory. A run can finish, fail,
+stop or pause for attention (`paused_attention`). Back up artifacts separately
+from the checkpoint and log.
 
-**Files** групує проміжні й фінальні файли за нодою та проходом. Вхідні
-вкладення не повинні показуватися як створені результати. Відсутні на диску
-файли лишаються в історії з позначкою недоступності.
+**Files** groups intermediate and final files by node and pass. Input
+attachments are excluded from generated outputs. Missing files remain in
+history and appear as unavailable.
 
-**Stats** показує проходи, тривалість і доступні дані використання токенів та
-контексту для поточного або збережених запусків. Відсутні дані SDK не означають
-нульове використання.
+**Stats** shows passes, duration, tokens and context usage for the current run
+or all saved runs of this Flow. Missing SDK figures mean usage is unknown.
 
-Екранний журнал окремий для кожного проєкту. Повні промпти й дані залишаються
-у машинному журналі/протоколі, тоді як UI показує стислий потік активності.
-**Очистити** прибирає екранний текст і не видаляє збережені журнали.
+Each workspace has a compact on-screen activity log. **Clear** removes the
+displayed text and preserves saved logs. Full prompts and data may appear in
+the run log or Markdown activity log.
 
-Діагностика програми: `%LOCALAPPDATA%\FlowAI\logs\flowai.log` і `crash.log`.
-Відкриття — **Довідка → Відкрити папку логів**. Є ротація та дампи потоків
-при зависанні. Windows-сповіщення про результат або увагу дозволяють повернутися
-до відповідного проєкту й блока.
+Open **Help → Open log folder** to inspect `flowai.log` and `crash.log` under
+`%LOCALAPPDATA%\FlowAI\logs`. The logger rotates files and can capture thread
+dumps when the interface stalls. Windows notifications can take you to the
+workspace and node that completed or needs attention.
 
-Журнали містять промпти, відповіді й локальні шляхи. Перевіряйте їх перед
-публікацією. Облікові дані Codex не зберігаються у `.flowai.json`.
+Run data can include prompts, responses and local paths. Inspect these files
+before sharing. Saved Flow files do not store Codex credentials.
 
-## Типові проблеми
+## Troubleshooting
 
-| Симптом | Що перевірити |
+| Symptom | What to check |
 | --- | --- |
-| Зникла нижня панель проєктів | Вигляд → Повернути панель проєктів униз; також очистіть пошук |
-| `invalid_qa_contract` | Відкрийте проєкт/ноду, прочитайте помилки, натисніть Повторити QA |
-| «Невідомий тип запиту: invalid_qa_contract» | Оновіть код і перезапустіть FlowAI; старий процес не підхоплює виправлення автоматично |
-| Кнопка знову пропонує вхід | Повторіть авторизацію, перевірте доступ і ліміти профілю |
-| Не знайдено файл інструкцій / папку | Виправте локальний шлях; відносні шляхи рахуються від проєкту |
-| Result не отримав вердикт | Перевірте зв’язок `QA.data → Result.review` |
-| Наступна нода не запускається | Перевірте порт, умову переходу, `source_path`, назву вхідної змінної й результат попередника |
-| Повторюється той самий дефект | Перевірте зауваження, бюджет спроб і Retry Attention; за потреби застосуйте калібрацію |
-| Немає Deep research у списку skills | Перевірте локальний каталог або підключіть наявні MD-інструкції; окремого перемикача немає |
-| UI-шаблон просить референси / Photoshop | Замініть локальні шляхи автора та налаштуйте необхідні зовнішні ресурси |
-| Stop ще завершується | Дочекайтеся переривання turn та збереження checkpoint; повторний запуск заблоковано до завершення зупинки |
-| Перевищено ліміт кроків | Перевірте граф і ліміти Result; типовий загальний запобіжник Runner — 200 кроків |
-| Flow формату 1 не відкривається | Створіть схему формату 2; автоматичного перенесення старого набору нод немає |
+| Projects panel missing | Choose **View → Restore project panel to bottom** and clear the search field |
+| `invalid_qa_contract` | Open the marked project or node, review the errors and choose **Retry QA** |
+| Unknown request type for a QA contract | Update the code and restart the running application |
+| Profile asks you to sign in again | Sign in and check account access and limits |
+| A model is missing | Reopen the Model list after Codex updates its catalog or enter a supported ID manually |
+| Missing folder or instructions | Resolve relative paths from the project root and check that the files exist |
+| Result has no verdict | Check `Task Reviewer.data → Result.review` |
+| The next node never starts | Inspect the port, transition condition, source path, input name and preceding result |
+| The same defect returns | Check the feedback, attempt budget and Retry Attention. Consider calibration |
+| A research skill is missing | Inspect the local skills directory or attach the existing Markdown instructions |
+| Game UI asks for references or Photoshop | Replace the sample paths and configure the reference analysis and Photoshop |
+| Stop is still in progress | Wait for the active turn to stop and the checkpoint to be saved. A new run is blocked during cleanup |
+| Step limit exceeded | Check the Result limits and loops. The runner has a default overall guard of 200 steps |
+| A format 1 Flow will not open | Rebuild it using format 2. The old node set has no automatic conversion |
 
-## Розробка
+## Development
+
+From an installed checkout, run these commands in a test shell.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+$env:QT_QPA_PLATFORM = "offscreen"
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-Для UI-тестів використовується `QT_QPA_PLATFORM=offscreen`. Для сценаріїв
-Runner без реальних викликів — `FLOWAI_FAKE_CODEX=1` і тестовий responder.
-Імітація не створює справжніх результатів і без налаштованого JSON-responder
-може закономірно призупинити QA. Не залишайте ці змінні ввімкненими для
-звичайного запуску програми.
+Use `FLOWAI_FAKE_CODEX=1` with a test responder to simulate agent turns.
+A simulated reviewer without a valid JSON response can still trigger an
+expected QA pause. Close the test shell or clear the test environment
+variables before launching the normal application.
 
-| Модуль | Відповідальність |
+| Module | Responsibility |
 | --- | --- |
-| `models.py`, `persistence.py` | Формат, налаштування, валідація й збереження Flow |
-| `engine.py` | Черга, виконання, маршрути й checkpoint |
-| `quality_control.py`, `runtime_state.py` | QA-контракти, кеші, SHA-256, аудити й атомарні записи |
-| `run_history.py`, `work_review.py` | Журнали, відновлення, Markdown-протокол |
-| `codex_adapter.py`, `codex_auth.py` | Взаємодія з SDK, профіль і ліміти |
-| `codex_process.py`, `process_guard.py` | Запуски без консолі та керування процесами |
-| `calibration.py`, `grill.py`, `skills.py` | Калібрація, уточнення й локальні skills |
-| `ui_workflow.py` | PNG-варіанти, референси та Photoshop |
-| `mcp/` | Інструменти чернеток і довідники для зовнішніх агентів |
-| `ui/` | Полотно, Parameters, панелі й діалоги |
+| `models.py`, `persistence.py` | Flow format, settings, validation and persistence |
+| `engine.py` | Scheduling, execution, routing and checkpoints |
+| `quality_control.py`, `runtime_state.py` | QA contracts, caching, hashes, audits and atomic writes |
+| `run_history.py`, `work_review.py` | Run logs, recovery and Markdown activity records |
+| `codex_adapter.py`, `codex_auth.py` | SDK calls, models, profile and rate limits |
+| `codex_process.py`, `process_guard.py` | Console-free launch and child process cleanup |
+| `calibration.py`, `grill.py`, `skills.py` | Calibration, interviews and skill management |
+| `ui_workflow.py` | PNG variants, reference analysis and Photoshop |
+| `mcp/` | Draft editing and guides for external agents |
+| `ui/` | Canvas, motion, Parameters, panels and dialogs |
 
-## Поточні обмеження
+## Limitations
 
-- Робота моделей потребує інтернету та доступу профілю Codex.
-- Незалежні гілки одного Flow виконуються послідовно; глобальної черги
-  чи ліміту одночасних фонових Flow немає.
-- Підтримується формат Flow 2; автоматичної конвертації формату 1 немає.
-- Окремого API-конектора Deep Research і автоматичного підключення всіх
-  plugin-skills Codex у локальний каталог FlowAI немає.
-- Зовнішні інструменти, референси, Photoshop і локальні skills потрібно
-  налаштовувати окремо; їх не створює сам факт завантаження шаблону.
-- Відновлення залежить від збереженого checkpoint/журналу та доступних файлів.
-  Воно не повертає видалені артефакти або зовнішній стан сервісів.
-- Окремого менеджера секретів немає. `full-access` потребує довіри до
-  інструкцій та інструментів Flow.
+- Live models require a network connection and an authorized Codex profile.
+- Branches run sequentially within a Flow. There is no global queue limiting
+  concurrent background Flows.
+- The current file format is 2. Format 1 requires a new graph.
+- Configure third-party tools, references, local skills and Photoshop separately.
+  Opening an example does not install them.
+- Recovery requires saved state and accessible files. It cannot restore deleted
+  artifacts or reconstruct remote service state.
+- FlowAI does not include a secrets manager. Review the instructions and tools
+  carefully before allowing full access.

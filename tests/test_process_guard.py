@@ -82,7 +82,7 @@ def test_guard_subprocess_tree_reads_the_pid() -> None:
     assert guard_subprocess_tree(None).active is False
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="job-об'єкти існують у Windows")
+@pytest.mark.skipif(sys.platform != "win32", reason="job objects require Windows")
 def test_closing_the_guard_kills_grandchildren_too() -> None:
     child = subprocess.Popen(
         [sys.executable, "-c", CHILD_SOURCE],
@@ -111,7 +111,7 @@ def test_closing_the_guard_kills_grandchildren_too() -> None:
         child.wait(timeout=10)
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Win32 HWND існує у Windows")
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32 HWND requires Windows")
 def test_hidden_launcher_has_no_visible_window_and_guard_still_stops_it() -> None:
     child = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(120)"],

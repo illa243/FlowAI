@@ -18,7 +18,7 @@ def application() -> QApplication:
 def test_copy_path_puts_text_in_clipboard(tmp_path: Path) -> None:
     application()
     target = tmp_path / "file.txt"
-    target.write_text("дані", encoding="utf-8")
+    target.write_text("data", encoding="utf-8")
     copy_path(str(target))
     assert QGuiApplication.clipboard().text() == str(target)
 
@@ -29,7 +29,7 @@ def test_path_menu_has_expected_actions(tmp_path: Path) -> None:
     image.write_bytes(b"")
     menu = path_menu(str(image))
     titles = [action.text() for action in menu.actions() if action.text()]
-    assert "Відкрити" in titles
-    assert "Показати в Провіднику" in titles
-    assert "Копіювати шлях" in titles
-    assert "Копіювати картинку" in titles
+    assert "Open" in titles
+    assert "Show in File Explorer" in titles
+    assert "Copy path" in titles
+    assert "Copy image" in titles

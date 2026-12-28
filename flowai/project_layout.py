@@ -69,10 +69,16 @@ def local_output_path(raw_path: str, root: Path, category: str = ARTIFACTS_DIR) 
     root = root.resolve()
     path = Path(raw_path).expanduser()
     if not path.is_absolute():
-        return (root / path).resolve()
+        target = (root / path).resolve()
+        if not target.is_relative_to(root):
+            raise ValueError("The write path is outside the project")
+        return target
     path = path.resolve()
     if is_within(path, root):
         return path
     parent_parts = [part for part in path.parent.parts if part not in {path.anchor, ""}]
     tail = parent_parts[-2:]
-    return root.joinpath(category, *tail, path.name).resolve()
+    target = root.joinpath(category, *tail, path.name).resolve()
+    if not target.is_relative_to(root):
+        raise ValueError("The results directory is outside the project")
+    return target

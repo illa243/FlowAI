@@ -24,21 +24,21 @@ LOGGER = logging.getLogger(__name__)
 
 
 def warm_codex_sdk() -> bool:
-    """Завантажити Codex SDK до того, як інтерфейс стане інтерактивним.
+    """Load the Codex SDK before the interface becomes interactive.
 
-    Імпорт SDK будує кількасот pydantic-моделей — близько секунди чистого
-    Python-коду, який тримає GIL. Якщо лишити його лінивим, ця секунда
-    припадає на фоновий потік оновлення акаунта саме тоді, коли користувач
-    уже клікає по нодах, і весь інтерфейс завмирає посеред перетягування.
-    Тут ми платимо цю ціну один раз на старті, де вона очікувана.
+    Importing the SDK creates hundreds of Pydantic models. That takes about
+    one second of Python code holding the GIL. With a lazy import, the
+    background account refresh would do this work just as the user starts
+    interacting with nodes, freezing the UI in the middle of a drag.
+    Pay that cost once during startup instead.
     """
     began = time.perf_counter()
     try:
         import openai_codex  # noqa: F401
     except ImportError:
-        LOGGER.info("Codex SDK не встановлено — прогрів пропущено")
+        LOGGER.info("Codex SDK is not installed. Skipping warm-up.")
         return False
-    LOGGER.info("Codex SDK прогріто за %.0f мс", (time.perf_counter() - began) * 1000)
+    LOGGER.info("Codex SDK initialized in %.0f ms", (time.perf_counter() - began) * 1000)
     return True
 
 

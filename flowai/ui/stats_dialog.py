@@ -21,18 +21,18 @@ from ..workspaces import WorkspaceSession
 from .motion import AnimatedDialog
 
 HEADERS = [
-    "Блок",
-    "Запусків",
-    "Сумарно",
-    "У середньому",
-    "Токени",
-    "% контексту",
+    "Node",
+    "Runs",
+    "Total",
+    "Average",
+    "Tokens",
+    "Context %",
 ]
 
 
 def format_seconds(seconds: float) -> str:
     if seconds < 60:
-        return f"{seconds:.1f} с"
+        return f"{seconds:.1f} s"
     minutes, remainder = divmod(seconds, 60)
     if minutes < 60:
         return f"{int(minutes):02d}:{remainder:04.1f}"
@@ -41,7 +41,7 @@ def format_seconds(seconds: float) -> str:
 
 
 class StatsDialog(AnimatedDialog):
-    """Час, спроби, токени й використання контексту по блоках."""
+    """Time, attempts, tokens and context usage by node."""
 
     def __init__(
         self, session: WorkspaceSession, parent: QWidget | None = None
@@ -54,10 +54,10 @@ class StatsDialog(AnimatedDialog):
         layout = QVBoxLayout(self)
         controls = QHBoxLayout()
         self.scope = QComboBox()
-        self.scope.addItem("Цей запуск", "current")
-        self.scope.addItem("Усі запуски цього Flow", "history")
+        self.scope.addItem("This run", "current")
+        self.scope.addItem("All runs for this Flow", "history")
         self.scope.currentIndexChanged.connect(self.refresh)
-        controls.addWidget(QLabel("Обсяг:"))
+        controls.addWidget(QLabel("Scope:"))
         controls.addWidget(self.scope)
         controls.addStretch()
         layout.addLayout(controls)
@@ -105,7 +105,7 @@ class StatsDialog(AnimatedDialog):
         self.tree.clear()
         if not stats.nodes:
             empty = QTreeWidgetItem(
-                ["Даних про запуски ще немає", "", "", "", "", ""]
+                ["No run data yet", "", "", "", "", ""]
             )
             empty.setForeground(0, QColor("#94A3B8"))
             self.tree.addTopLevelItem(empty)
@@ -113,11 +113,11 @@ class StatsDialog(AnimatedDialog):
             return
         for node in stats.nodes:
             self.tree.addTopLevelItem(self._node_item(node))
-        parts = [f"Сумарний час блоків: {format_seconds(stats.total_seconds)}"]
+        parts = [f"Total node time: {format_seconds(stats.total_seconds)}"]
         if stats.tasks_total_seconds:
-            parts.append(f"час завдань: {format_seconds(stats.tasks_total_seconds)}")
+            parts.append(f"task time: {format_seconds(stats.tasks_total_seconds)}")
         if stats.run_count > 1:
-            parts.append(f"запусків у вибірці: {stats.run_count}")
+            parts.append(f"runs included: {stats.run_count}")
         self.summary.setText(" · ".join(parts))
 
     def _node_item(self, node: NodeStat) -> QTreeWidgetItem:
@@ -139,10 +139,10 @@ class StatsDialog(AnimatedDialog):
         for column in range(1, len(HEADERS)):
             heading.setForeground(column, QColor("#E5E7EB"))
         if node.failures:
-            heading.setToolTip(0, f"Помилок: {node.failures}")
+            heading.setToolTip(0, f"Errors: {node.failures}")
         for index, seconds in enumerate(node.attempts, start=1):
             attempt = QTreeWidgetItem(
-                [f"Спроба {index}", "", format_seconds(seconds), "", "", ""]
+                [f"Attempt {index}", "", format_seconds(seconds), "", "", ""]
             )
             attempt.setForeground(0, QColor("#E5E7EB"))
             attempt.setForeground(2, QColor("#94A3B8"))

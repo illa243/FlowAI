@@ -1,4 +1,4 @@
-"""STOP, який дає поточній ноді дороблювати й лишає запуск відновлюваним."""
+"""A graceful stop lets the active node finish and keeps the run resumable."""
 
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ def test_the_running_node_is_allowed_to_finish(tmp_path: Path) -> None:
     _, events = _stop_after_first_node(tmp_path)
 
     finished = [event for event in events if event.get("type") == "node_finished"]
-    assert finished, "нода, яка вже працювала, мусить дорахувати до кінця"
+    assert finished, "a node that already started must finish"
     assert not any(event.get("type") == "node_cancelled" for event in events)
 
 
@@ -58,12 +58,12 @@ def test_a_soft_stop_is_not_a_cancel(tmp_path: Path) -> None:
 def test_the_rest_of_the_flow_stays_in_the_queue(tmp_path: Path) -> None:
     runner, _ = _stop_after_first_node(tmp_path)
 
-    assert runner.checkpoint.queue, "черга має пережити зупинку, інакше нічого продовжувати"
+    assert runner.checkpoint.queue, "preserve the queue or there will be nothing to resume"
     assert runner.checkpoint.started is True
 
 
 def test_a_soft_stop_never_interrupts_the_agent_turn(tmp_path: Path) -> None:
-    """cancel() рве активний хід Codex; request_stop() не має цього робити."""
+    """cancel() interrupts the active Codex turn. request_stop() must let it finish."""
 
     pipeline = Pipeline(tmp_path)
     runner = WorkflowRunner(
@@ -76,7 +76,7 @@ def test_a_soft_stop_never_interrupts_the_agent_turn(tmp_path: Path) -> None:
 
 
 def test_a_stopped_run_continues_from_its_checkpoint(tmp_path: Path) -> None:
-    """Головне: те, що лишилось у чекпоінті, справді доводить Flow до кінця."""
+    """The saved checkpoint must actually allow the Flow to finish."""
 
     stopped, _ = _stop_after_first_node(tmp_path)
     pipeline = Pipeline(tmp_path)
@@ -98,10 +98,10 @@ def test_a_stopped_run_continues_from_its_checkpoint(tmp_path: Path) -> None:
 
 
 def test_a_soft_stop_releases_a_paused_flow(tmp_path: Path) -> None:
-    """STOP має працювати і на паузі — інакше він мовчки нічого не робить.
+    """Stop must also take effect while paused.
 
-    На паузі рушій стоїть у бар'єрі `_wait_until_resumed`, і без зняття цього
-    бар'єра м'яка зупинка ніколи не дійшла б до межі нод.
+    A paused engine waits at the `_wait_until_resumed` barrier. Unless
+    it is released, a graceful stop can never reach a node boundary.
     """
 
     pipeline = Pipeline(tmp_path)
@@ -123,13 +123,13 @@ def test_a_soft_stop_releases_a_paused_flow(tmp_path: Path) -> None:
     runner.run()
 
     types = {event.get("type") for event in events}
-    assert "run_stopped" in types, "зупинка на паузі мусить довести запуск до кінця"
+    assert "run_stopped" in types, "stopping while paused must let the run exit"
     assert "run_cancelled" not in types
-    assert runner.checkpoint.queue, "і лишити решту Flow для продовження"
+    assert runner.checkpoint.queue, "and leave the rest of the Flow resumable"
 
 
 def test_a_hard_cancel_still_works_after_a_soft_stop(tmp_path: Path) -> None:
-    """Аварійний вихід треба зберегти: інакше нода-довгожитель незупинна."""
+    """Keep an emergency exit for long-running nodes."""
 
     pipeline = Pipeline(tmp_path)
     runner = WorkflowRunner(

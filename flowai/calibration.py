@@ -48,14 +48,14 @@ CALIBRATION_SCHEMA: dict[str, Any] = {
             "target": (
                 "skill_file | task_prompt | node_prompt | node_instructions"
             ),
-            "path": "абсолютний шлях для skill_file",
-            "skill": "ім'я скіла для skill_file",
-            "node_id": "id ноди для node_prompt і node_instructions",
-            "task_id": "id завдання для task_prompt",
+            "path": "absolute path for skill_file",
+            "skill": "skill name for skill_file",
+            "node_id": "node ID for node_prompt and node_instructions",
+            "task_id": "task ID for task_prompt",
             "label": "string",
             "rationale": "string",
-            "before": "точний фрагмент, який зараз у файлі",
-            "after": "чим його замінити",
+            "before": "exact text currently in the file",
+            "after": "replacement text",
         }
     ],
 }
@@ -63,7 +63,7 @@ CALIBRATION_SCHEMA: dict[str, Any] = {
 
 @dataclass(slots=True)
 class RejectionImage:
-    """Картинка, якою рев'ювер ілюструє свій закид."""
+    """Image the reviewer uses to illustrate an issue."""
 
     path: str
     note: str = ""
@@ -74,7 +74,7 @@ class RejectionImage:
 
 @dataclass(slots=True)
 class RejectionPoint:
-    """Один пункт відхилення разом із баченням користувача."""
+    """One reason for rejection, along with the user's perspective."""
 
     title: str
     detail: str = ""
@@ -99,7 +99,7 @@ class RejectionPoint:
             if isinstance(item, dict) and str(item.get("path", "")).strip()
         ]
         return cls(
-            title=str(raw.get("title", "")).strip() or "Без назви",
+            title=str(raw.get("title", "")).strip() or "Untitled",
             detail=str(raw.get("detail", "")),
             images=images,
             user_note=str(raw.get("user_note", "")),
@@ -108,7 +108,7 @@ class RejectionPoint:
 
 @dataclass(slots=True)
 class OptimizationFinding:
-    """Одна фактична дія ноди та оцінка її ефективності."""
+    """An action the node actually took and an assessment of its effectiveness."""
 
     action: str
     assessment: str = ""
@@ -128,7 +128,7 @@ class OptimizationFinding:
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> OptimizationFinding:
         return cls(
-            action=str(raw.get("action", "")).strip() or "Дія не вказана",
+            action=str(raw.get("action", "")).strip() or "No action specified",
             assessment=str(raw.get("assessment", "")).strip(),
             evidence=str(raw.get("evidence", "")).strip(),
             better_alternative=str(raw.get("better_alternative", "")).strip(),
@@ -138,7 +138,7 @@ class OptimizationFinding:
 
 @dataclass(slots=True)
 class NodeOptimizationReview:
-    """Оцінка ефективності однієї конкретної ноди Flow."""
+    """Effectiveness assessment for a single Flow node."""
 
     node_id: str
     node_title: str = ""
@@ -183,7 +183,7 @@ class NodeOptimizationReview:
 
 @dataclass(slots=True)
 class ProposedEdit:
-    """Одна правка: точний фрагмент «було» та його заміна."""
+    """An edit with the exact original text and its replacement."""
 
     target: str
     label: str = ""
@@ -198,15 +198,15 @@ class ProposedEdit:
 
     @property
     def display_path(self) -> str:
-        """Як цю правку підписати у списку файлів."""
+        """Label for this edit in the file list."""
         if self.target == "skill_file":
             name = Path(self.path).name or self.path
             return f"{self.skill} / {name}" if self.skill else name
         if self.target == "task_prompt":
-            return "Промпт завдання"
+            return "Task prompt"
         if self.target == "node_prompt":
-            return "Промпт блоку"
-        return "Постійні інструкції блоку"
+            return "Node prompt"
+        return "Persistent node instructions"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -240,7 +240,7 @@ class ProposedEdit:
 
 @dataclass
 class CalibrationReport:
-    """Усе, що показує вікно калібрації, в одному об'єкті."""
+    """All the information shown in the calibration dialog."""
 
     node_id: str
     node_title: str
@@ -265,7 +265,7 @@ class CalibrationReport:
         return [edit for edit in self.edits if edit.accepted]
 
     def user_notes_text(self) -> str:
-        """Бачення користувача одним блоком для GrillMe."""
+        """Combine the user's feedback into a single block for GrillMe."""
         lines = [
             f"- {point.title}: {point.user_note.strip()}"
             for point in self.points
@@ -334,7 +334,7 @@ class CalibrationReport:
 
 
 def _edit_from_payload(raw: dict[str, Any]) -> ProposedEdit | None:
-    """Прийняти правку лише для відомої цілі та реальної зміни тексту."""
+    """Accept edits only for known targets and actual changes to the text."""
     target = str(raw.get("target", "")).strip()
     if target not in EDIT_TARGETS:
         return None
@@ -344,7 +344,7 @@ def _edit_from_payload(raw: dict[str, Any]) -> ProposedEdit | None:
         return None
     return ProposedEdit(
         target=target,
-        label=str(raw.get("label", "")).strip() or "Правка",
+        label=str(raw.get("label", "")).strip() or "Edit",
         rationale=str(raw.get("rationale", "")),
         before=before,
         after=after,
@@ -369,7 +369,7 @@ def parse_report(
     must_fix: list[str],
     skills_used: list[str],
 ) -> CalibrationReport:
-    """Скласти звіт із відповіді агента, не даючи їй завалити Flow."""
+    """Parse the agent's response into a report without interrupting the Flow."""
     report = CalibrationReport(
         node_id=node_id,
         node_title=node_title,
@@ -384,7 +384,7 @@ def parse_report(
     )
     if not isinstance(payload, dict):
         report.analysis_error = (
-            "Агент відповів не за схемою — показано лише вердикт рев'ювера"
+            "The agent response did not match the schema. Only the reviewer's verdict is shown."
         )
     else:
         report.summary = str(payload.get("summary", "")).strip()

@@ -8,6 +8,8 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
+from .runtime_state import file_sha256
+
 BLOCKING_CATEGORIES = frozenset(
     {"visual_mismatch", "technical_blocker", "missing_requirement"}
 )
@@ -19,16 +21,16 @@ FAIL_STATUSES = frozenset({"fail", "failed", "error", "false", "blocking"})
 def task_review_contract_rules(pass_threshold: int) -> str:
     """Keep reviewer instructions aligned with the enforced verdict rules."""
     return (
-        "score — integer 0..100; verdict — boolean. verdict=true можливий лише "
-        f"за score >= {pass_threshold}, порожнього must_fix, без failed checks "
-        "і blocking issues. Issue є блокувальним, якщо його severity входить у "
-        f"[{', '.join(sorted(BLOCKING_SEVERITIES))}] АБО category входить у "
-        f"[{', '.join(sorted(BLOCKING_CATEGORIES))}]. Ці категорії блокують "
-        "прийняття навіть із severity=warning або info. Якщо вимогу не виконано, "
-        "поверни verdict=false і конкретну правку; не знижуй severity й не "
-        "перейменовуй category лише для отримання true. Необов'язкові поради, "
-        "які не є порушенням вимог, можна описати в reason. verdict=false "
-        "має містити issue або system_error."
+        "score must be an integer from 0 to 100. verdict must be a boolean. verdict=true requires "
+        f"score >= {pass_threshold}, an empty must_fix, no failed checks "
+        "and no blocking issues. An issue blocks acceptance if its severity is in "
+        f"[{', '.join(sorted(BLOCKING_SEVERITIES))}] OR its category is in "
+        f"[{', '.join(sorted(BLOCKING_CATEGORIES))}]. These categories block "
+        "acceptance even with severity=warning or info. For an unmet requirement, "
+        "return verdict=false and a specific fix. Do not lower severity or "
+        "rename a category just to obtain true. Optional suggestions that "
+        "do not correspond to a failed requirement belong in reason. verdict=false "
+        "must include an issue or system_error."
     )
 
 
@@ -38,7 +40,7 @@ class QAContractError(ValueError):
     def __init__(self, errors: Iterable[str], payload: Any = None) -> None:
         self.errors = [str(item) for item in errors if str(item)]
         self.payload = payload
-        super().__init__("; ".join(self.errors) or "Некоректний QA contract")
+        super().__init__("; ".join(self.errors) or "Invalid QA contract")
 
 
 class OperationIntentError(ValueError):
@@ -47,7 +49,7 @@ class OperationIntentError(ValueError):
     def __init__(self, errors: Iterable[str], payload: Any = None) -> None:
         self.errors = [str(item) for item in errors if str(item)]
         self.payload = payload
-        super().__init__("; ".join(self.errors) or "Некоректний operation intent")
+        super().__init__("; ".join(self.errors) or "Invalid operation intent")
 
 
 def canonical_json(value: Any) -> str:
@@ -58,32 +60,24 @@ def payload_hash(value: Any) -> str:
     return sha256(canonical_json(value).encode("utf-8")).hexdigest().upper()
 
 
-def file_sha256(path: Path) -> str:
-    digest = sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest().upper()
-
-
 def _slug(value: Any, fallback: str = "unknown") -> str:
     text = str(value or "").casefold().strip()
-    text = re.sub(r"[^a-z0-9а-яіїєґ_.-]+", "-", text, flags=re.IGNORECASE)
+    text = re.sub(r"[^\w.-]+", "-", text, flags=re.IGNORECASE)
     return text.strip("-")[:80] or fallback
 
 
 _RULE_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("patch_seam", ("seam", "шов", "стик", "boundary", "межа патч")),
-    ("ghost_fragment", ("ghost", "привид", "залишок", "fragment", "артефакт об'єкт")),
-    ("paving_continuity", ("paving", "бруків", "ритм", "scale", "масштаб покрит")),
-    ("curb_continuity", ("curb", "бордюр", "край дороги")),
-    ("shadow", ("shadow", "тін", "alpha тін")),
-    ("registration", ("registration", "реєстрац", "координат", "overlay")),
-    ("padding", ("padding", "відступ")),
-    ("missing_file", ("missing file", "файл відсут", "не знайден")),
-    ("broken_link", ("broken link", "битий link", "відсутнє посилан")),
-    ("missing_state", ("missing state", "стан відсут", "немає стан")),
-    ("editable_text", ("editable text", "редагован", "текстовий шар")),
+    ("patch_seam", ("seam", "join line", "boundary", "patch edge")),
+    ("ghost_fragment", ("ghost", "remnant", "fragment", "residual object")),
+    ("paving_continuity", ("paving", "cobblestone", "rhythm", "scale", "surface pattern")),
+    ("curb_continuity", ("curb", "kerb", "road edge")),
+    ("shadow", ("shadow", "shade", "shadow alpha")),
+    ("registration", ("registration", "alignment", "coordinate", "overlay")),
+    ("padding", ("padding", "inset")),
+    ("missing_file", ("missing file", "file is missing", "file not found")),
+    ("broken_link", ("broken link", "dead link", "missing link")),
+    ("missing_state", ("missing state", "state is missing", "no state")),
+    ("editable_text", ("editable text", "text editability", "text layer")),
 )
 
 
@@ -110,9 +104,9 @@ def infer_legacy_category(text: str) -> str:
         "root progress",
         "checkpoint",
         "receipt",
-        "квитанц",
-        "status-пол",
-        "статус проходження",
+        "transition confirmation",
+        "status field",
+        "progress status",
         "next_step_allowed",
     )
     return (
@@ -208,9 +202,10 @@ def normalize_checks(raw: Any) -> list[dict[str, Any]]:
         if not isinstance(item, dict):
             continue
         check = dict(item)
-        status = str(check.get("status") or "").strip().casefold()
-        if not status and "passed" in check:
-            status = "pass" if bool(check.get("passed")) else "fail"
+        raw_status = check.get("status")
+        if raw_status is None or raw_status == "":
+            raw_status = check.get("passed")
+        status = str(raw_status).strip().casefold()
         if status in PASS_STATUSES:
             status = "pass"
         elif status in FAIL_STATUSES:
@@ -241,33 +236,44 @@ def normalize_task_review(
     strict: bool = True,
 ) -> dict[str, Any]:
     if not isinstance(payload, dict):
-        raise QAContractError(["QA має повернути JSON object"], payload)
+        raise QAContractError(["QA must return a JSON object"], payload)
     review = dict(payload)
     errors: list[str] = []
 
     raw_verdict = review.get("verdict")
     if not isinstance(raw_verdict, bool):
-        errors.append("verdict має бути boolean")
+        errors.append("verdict must be a boolean")
     verdict = raw_verdict if isinstance(raw_verdict, bool) else bool(raw_verdict)
 
     raw_score = review.get("score")
     score: int | None = None
     if isinstance(raw_score, bool):
-        errors.append("score має бути цілим числом 0–100")
+        errors.append("score must be an integer from 0 to 100")
     else:
         try:
             numeric = float(raw_score)
             if numeric.is_integer():
                 score = int(numeric)
             else:
-                errors.append("score має бути цілим числом")
+                errors.append("score must be an integer")
         except (TypeError, ValueError):
             if strict:
-                errors.append("score є обов'язковим числом 0–100")
+                errors.append("score is required and must be a number from 0 to 100")
     if score is None and not strict:
         score = pass_threshold if verdict else 0
     if score is not None and not 0 <= score <= 100:
-        errors.append("score має бути в межах 0–100")
+        errors.append("score must be between 0 and 100")
+
+    if strict:
+        for key in ("issues", "checks", "must_fix"):
+            if key in review and not isinstance(review[key], list):
+                errors.append(f"{key} must be an array")
+        for key in ("checks", "issues"):
+            items = review.get(key)
+            if isinstance(items, list) and any(not isinstance(i, dict) for i in items):
+                errors.append(f"Every entry in {key} must be an object")
+        if verdict and review.get("system_error"):
+            errors.append("verdict=true is incompatible with system_error")
 
     raw_issues = review.get("issues")
     issues = [
@@ -346,16 +352,16 @@ def normalize_task_review(
     if verdict:
         if score is not None and score < pass_threshold:
             errors.append(
-                f"verdict=true вимагає score >= pass_threshold ({pass_threshold})"
+                f"verdict=true requires score >= pass_threshold ({pass_threshold})"
             )
         if blocking:
-            errors.append("verdict=true не може містити blocking issues")
+            errors.append("verdict=true cannot contain blocking issues")
         if must_fix:
-            errors.append("verdict=true вимагає порожній must_fix")
+            errors.append("verdict=true requires an empty must_fix")
         if failing_checks:
-            errors.append("verdict=true не може містити failed checks")
+            errors.append("verdict=true cannot contain failed checks")
     elif strict and not issues and not review.get("system_error"):
-        errors.append("verdict=false вимагає хоча б один issue або system_error")
+        errors.append("verdict=false requires at least one issue or system_error")
 
     if errors:
         raise QAContractError(errors, payload)
@@ -530,7 +536,7 @@ def validate_operation_intent(
     """Validate the declared objective before an expensive local script starts."""
 
     if not isinstance(payload, dict):
-        raise OperationIntentError(["operation_intent має бути JSON object"], payload)
+        raise OperationIntentError(["operation_intent must be a JSON object"], payload)
     intent = dict(payload)
     errors: list[str] = []
     failed_checks = {
@@ -543,27 +549,27 @@ def validate_operation_intent(
     }
     target_check = str(intent.get("target_check") or "").strip()
     if not target_check:
-        errors.append("target_check є обов'язковим")
+        errors.append("target_check is required")
     elif target_check not in failed_checks:
         if target_check in protected_checks:
-            errors.append(f"target_check {target_check} уже має PASS і захищений")
+            errors.append(f"target_check {target_check} has already passed and is protected")
         else:
-            errors.append(f"target_check {target_check} відсутній у failed_checks")
+            errors.append(f"target_check {target_check} is missing from failed_checks")
 
     expected_contract_hash = str(contract.get("retry_contract_hash") or "")
     declared_contract_hash = str(intent.get("retry_contract_hash") or "")
     if declared_contract_hash != expected_contract_hash:
-        errors.append("retry_contract_hash не відповідає активному контракту")
+        errors.append("retry_contract_hash does not match the active contract")
 
     raw_outputs = intent.get("output_files")
     output_values = raw_outputs if isinstance(raw_outputs, list) else []
     output_paths: list[Path] = []
     if not output_values:
-        errors.append("output_files має містити хоча б один шлях")
+        errors.append("output_files must contain at least one path")
     for raw in output_values:
         resolved = _workspace_path(raw, workspace)
         if resolved is None:
-            errors.append(f"output поза workspace або невалідний: {raw}")
+            errors.append(f"Invalid output path or path outside the workspace: {raw}")
         else:
             output_paths.append(resolved)
 
@@ -579,15 +585,15 @@ def validate_operation_intent(
     }
     for output in output_paths:
         if str(output).casefold() in immutable_paths:
-            errors.append(f"output захищений immutable contract: {output}")
+            errors.append(f"The immutable contract protects this output: {output}")
         if editable_paths and str(output).casefold() not in editable_paths:
-            errors.append(f"output відсутній у editable_files: {output}")
+            errors.append(f"Output is missing from editable_files: {output}")
 
     metric = str(intent.get("metric") or "").strip()
     if not metric:
-        errors.append("metric є обов'язковим")
+        errors.append("metric is required")
     if intent.get("acceptable_threshold") is None:
-        errors.append("acceptable_threshold є обов'язковим")
+        errors.append("acceptable_threshold is required")
 
     configured = policy if isinstance(policy, dict) else {}
     maximum = max(1, int(configured.get("max_iterations", 500)))
@@ -596,10 +602,10 @@ def validate_operation_intent(
     except (TypeError, ValueError):
         max_operations = 0
     if max_operations < 1:
-        errors.append("max_operations має бути додатним integer")
+        errors.append("max_operations must be a positive integer")
     elif max_operations > maximum:
         errors.append(
-            f"max_operations {max_operations} перевищує policy limit {maximum}"
+            f"max_operations {max_operations} exceeds the policy limit of {maximum}"
         )
 
     for field, fallback in (
@@ -611,7 +617,7 @@ def validate_operation_intent(
         except (TypeError, ValueError):
             value = 0
         if value < 1:
-            errors.append(f"{field} має бути додатним integer")
+            errors.append(f"{field} must be a positive integer")
         intent[field] = value
 
     if errors:

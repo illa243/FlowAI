@@ -1,71 +1,71 @@
-# FlowAI: надійні переходи між Tasks і прихований Codex console
+# FlowAI reliable task transitions and console-free Codex startup
 
-> **Для agentic workers:** реалізовувати послідовно, починаючи з падаючих
-> тестів. Після кожної задачі запускати релевантні тести, а перед завершенням —
-> повний `pytest` і `ruff`.
+> **Historical implementation plan.** The original process worked sequentially
+> from failing tests, checking each task with focused tests and finishing
+> with the full `pytest` suite and `ruff`.
 
-**Мета:** усунути розсинхронізацію між підтвердженим `Result TRUE` та наступним
-завданням `Tasks Manager`, а також повністю прибрати появу консольного вікна
-`codex.exe` під час запуску або перезапуску агентської ноди у Windows.
+**Goal.** Keep a confirmed `Result TRUE` in sync with the next task
+in `Tasks Manager`. Prevent a console window for
+`codex.exe` when starting or restarting an agent node on Windows.
 
-**Робоча директорія:**
-`C:\Users\illia\Documents\DDA PF\FlowAI`
+**Working directory**
+`C:\dev\FlowAI`
 
-**Технології:** Python 3.14, PySide6, `openai-codex` SDK 0.147+, Windows
+**Stack.** Python 3.14, PySide6, `openai-codex` SDK 0.147+, Windows
 `CREATE_NO_WINDOW`, pytest, ruff.
 
-## Зафіксовані дефекти
+## Observed defects
 
-### 1. `Result TRUE` не є доступним наступному завданню як системний факт
+### 1. The next task cannot verify `Result TRUE` as a system fact
 
-Фактичний приклад із запуску `20260824-120257-048090`:
+Observed in run `20260824-120257-048090`.
 
-1. QA КРОКУ 01 повернув `TRUE`, `score=100`.
-2. Користувач підтвердив результат у вікні Result.
-3. Внутрішній checkpoint правильно записав перший task у
-   `completed_task_ids` і активував КРОК 02.
-4. Проєктний `progress.json` залишився зі старими полями
+1. QA for STEP 01 returned `TRUE` with `score=100`.
+2. The user confirmed the result in the Result dialog.
+3. The internal checkpoint correctly included the first task in
+   `completed_task_ids` and activated STEP 02.
+4. The project's `progress.json` retained its old values of
    `selection_status="awaiting_confirmation"`, `confirmed_by_user=false`.
-5. Prompt Reviewer КРОКУ 02 зробив старий проєктний файл жорсткою стартовою
-   передумовою. Executor відмовився починати КРОК 02, хоча сам Flow уже
-   авторитетно підтвердив КРОК 01.
-6. QA правильно повернув `FALSE`, бо побачив stale `cut_order.json` і SHA-256
-   старого manifest.
+5. The STEP 02 Prompt Reviewer made an outdated project file a hard
+   prerequisite. Executor declined to start STEP 02 even though the Flow
+   had already confirmed STEP 01.
+6. QA correctly returned `FALSE` after detecting stale `cut_order.json` and the SHA-256
+   of the old manifest.
 
-Отже, QA працює правильно, але контракт переходу між задачами неповний.
+The QA verdict was correct. The handoff between tasks lacked evidence of approval.
 
-### 2. Під час запуску Codex SDK з'являється консоль
+### 2. The Codex SDK opens a console during startup
 
-`flowai/codex_adapter.py::_start_client()` створює `openai_codex.Codex`.
-SDK усередині `openai_codex.client.CodexClient.start()` викликає
-`subprocess.Popen([codex.exe, "app-server", ...])` без `creationflags` і
-`startupinfo`. Коли батьківський FlowAI є GUI-процесом, Windows показує окреме
-консольне вікно. Воно може з'являтися під час першої агентської ноди та під час
-автоматичного `_restart_client()`.
+`flowai/codex_adapter.py::_start_client()` constructs `openai_codex.Codex`.
+In `openai_codex.client.CodexClient.start()`, the SDK calls
+`subprocess.Popen([codex.exe, "app-server", ...])` without `creationflags` or
+`startupinfo`. With a GUI process as the parent, Windows shows a separate
+console. It can appear for the first agent node and during an
+automatic `_restart_client()`.
 
-Поточний `login_status()` уже використовує `CREATE_NO_WINDOW`, але основний
-SDK transport і прямі виклики SDK у `codex_auth.py` — ні.
+The existing `login_status()` already uses `CREATE_NO_WINDOW`. The main SDK transport
+and direct SDK calls in `codex_auth.py` still need this flag.
 
-## Архітектурні рішення
+## Architecture decisions
 
 ### Trusted task-transition receipt
 
-Рушій не повинен сам редагувати довільні доменні файли на кшталт
-`progress.json`: FlowAI не знає їхню схему. Замість цього він створює власну
-надійну квитанцію переходу — `task_transition_receipt` — у checkpoint.
+The engine cannot safely edit arbitrary project files such as
+`progress.json` without knowing their schema. Store a trusted
+`task_transition_receipt` in the engine checkpoint instead.
 
-Квитанція створюється лише після фактичного завершення Result:
+Create the receipt only after Result finishes.
 
-- для `wait_for_confirmation=true` — після натискання користувачем кнопки
-  продовження;
-- для автоматичного Result — після остаточного вибору гілки;
-- `dismiss`, закриття вікна, PAUSE і незавершений GrillMe не створюють
-  квитанцію;
-- `FALSE` не створює approval receipt;
-- `EXHAUSTED` може створити окремий receipt зі статусом `failed`, але ніколи не
+- With `wait_for_confirmation=true`, wait until the user clicks the button to
+  continue.
+- For an automatic Result, wait until the final branch selection.
+- `dismiss`, closing the window, PAUSE and unfinished GrillMe sessions
+  leave the receipt absent.
+- `FALSE` produces no approval receipt.
+- `EXHAUSTED` can generate a separate receipt marked `failed` but never
   `approved`.
 
-Мінімальна схема:
+Minimum schema
 
 ```json
 {
@@ -80,21 +80,21 @@ SDK transport і прямі виклики SDK у `codex_auth.py` — ні.
 }
 ```
 
-Після переходу `Result TRUE → Tasks Manager` наступна задача отримує квитанцію
-як системний контекст. Вона має вищий пріоритет саме як доказ переходу. Якщо
-проєктний progress-файл ще містить pre-confirmation стан, агент повинен
-атомарно синхронізувати його на початку нового task, а не блокувати сам себе.
+After `Result TRUE → Tasks Manager`, pass the receipt to the next task as
+system context. Give it precedence as evidence of the transition. If
+the project progress file still reflects the state before confirmation,
+the agent should synchronize it atomically when starting the new task.
 
-Квитанція не означає, що QA наступного кроку треба обходити. Вона підтверджує
-лише завершення попереднього task.
+The receipt confirms only that the previous task finished.
+The next step still requires QA.
 
 ### Hidden Codex process launcher
 
-Не редагувати `.venv/Lib/site-packages/openai_codex`: оновлення залежностей
-перезапише таку зміну.
+Keep `.venv/Lib/site-packages/openai_codex` unchanged. A dependency update would
+overwrite local edits.
 
-Додати локальний фабричний запуск SDK у `flowai/codex_process.py`. На Windows
-він має передавати в єдиний `Popen`, який стартує app-server:
+Provide an SDK factory in `flowai/codex_process.py`. On Windows, supply the following
+settings to the single `Popen` that starts app-server.
 
 ```python
 creationflags = existing_flags | subprocess.CREATE_NO_WINDOW
@@ -102,84 +102,84 @@ startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
 startupinfo.wShowWindow = subprocess.SW_HIDE
 ```
 
-Оскільки поточний `CodexConfig` не має `popen_kwargs`, використати вузьку
-сумісну обгортку лише на час синхронного конструктора `Codex()`:
+The current `CodexConfig` has no `popen_kwargs`. Use a narrow compatibility
+wrapper only while the synchronous `Codex()` constructor runs.
 
-1. імпортувати transport-модуль `openai_codex.client`;
-2. під lock тимчасово підмінити його атрибут `subprocess` на proxy;
-3. proxy делегує всі константи й класи стандартному `subprocess`, але його
-   `Popen` додає hidden-window параметри;
-4. у `finally` завжди повернути оригінальний атрибут;
-5. stdout, stderr, stdin, text mode, cwd та env SDK залишити без змін.
+1. Import the `openai_codex.client` transport module.
+2. Under a lock, temporarily replace its `subprocess` attribute with a proxy.
+3. Delegate constants and classes to the standard `subprocess` module. Have the
+   proxy add hidden-window options to `Popen`.
+4. Restore the original attribute in `finally`.
+5. Preserve the SDK's stdout, stderr, stdin, text mode, cwd and env.
 
-Не підміняти глобальний `subprocess.Popen` у стандартному модулі. Це могло б
-вплинути на паралельні процеси FlowAI.
+Keep the standard library's global `subprocess.Popen` intact to avoid
+affecting concurrent FlowAI processes.
 
-Якщо майбутній SDK офіційно додасть `popen_kwargs` або `creationflags`, перейти
-на публічний API й залишити proxy лише як version-gated fallback.
+If a later SDK supports `popen_kwargs` or `creationflags`, use the public API
+and keep the proxy as a fallback for older versions.
 
-## Файли
+## Files
 
-| Файл | Зміна |
+| File | Change |
 |---|---|
-| `flowai/engine.py` | модель receipt, запис після Result, відновлення старих checkpoint, передача контексту наступному task |
-| `flowai/codex_process.py` | новий централізований фабричний запуск SDK без console window |
-| `flowai/codex_adapter.py` | використовувати фабрику для `_start_client()` і `_restart_client()` |
-| `flowai/codex_auth.py` | використовувати ту саму фабрику для account/model/logout викликів |
-| `flowai/models.py` | уточнити стандартні інструкції Prompt Reviewer про trusted transition |
-| `FLOWAI_NODE_GUIDE.md` | документувати receipt і порядок синхронізації проєктних checkpoint-файлів |
-| `tests/test_core.py` | регресійні тести переходу між Tasks |
-| `tests/test_codex_process.py` | тести hidden Windows launch і fallback |
-| `tests/test_process_guard.py` | перевірка сумісності hidden process із Job Object та STOP |
+| `flowai/engine.py` | Model receipts, record them after Result, recover older checkpoints and pass context to the next task. |
+| `flowai/codex_process.py` | Centralize console-free SDK startup. |
+| `flowai/codex_adapter.py` | Use the factory in `_start_client()` and `_restart_client()`. |
+| `flowai/codex_auth.py` | Use the same factory for account, model and sign-out calls. |
+| `flowai/models.py` | Clarify default Prompt Reviewer instructions on trusted transitions. |
+| `FLOWAI_NODE_GUIDE.md` | Document receipts and the order of project checkpoint synchronization. |
+| `tests/test_core.py` | Cover task transitions with regression tests. |
+| `tests/test_codex_process.py` | Test Windows launch options and fallback behavior. |
+| `tests/test_process_guard.py` | Check compatibility of console-free processes with Job Objects and STOP. |
 
 ---
 
-## Task 1 — Падаючі тести для підтвердженого переходу
+## Task 1 — Write failing tests for a confirmed transition
 
 **Files:**
 
 - Modify: `tests/test_core.py`
 
-- [ ] Створити Flow `Tasks → Executor → QA → Result`, де Result має
-  `wait_for_confirmation=true` і TRUE повертається назад у Tasks.
-- [ ] На першому запуску перевірити, що до підтвердження receipt відсутній.
-- [ ] Відновити запуск із response `{"action": "continue"}`.
-- [ ] Перевірити, що перший task є completed, другий active, а checkpoint має
-  approval receipt для першого task.
-- [ ] Перевірити поля `branch`, `verdict`, `confirmed_by_user`, `candidate_path`
-  і ISO timestamp.
-- [ ] Перевірити, що `continue_with_feedback` на FALSE не створює approval
+- [ ] Create a `Tasks → Executor → QA → Result` Flow with Result configured for
+  `wait_for_confirmation=true` and TRUE connected back to Tasks.
+- [ ] On the first run, check that there is no receipt before confirmation.
+- [ ] Resume with response `{"action": "continue"}`.
+- [ ] Check that the first task is complete, the second is active and the
+  checkpoint holds an approval receipt for the first task.
+- [ ] Verify `branch`, `verdict`, `confirmed_by_user` and `candidate_path`
+  along with the ISO timestamp.
+- [ ] Verify that `continue_with_feedback` on FALSE creates no approval
   receipt.
-- [ ] Перевірити, що `dismiss`, STOP і незавершений GrillMe не створюють receipt.
-- [ ] Перевірити, що EXHAUSTED не може бути інтерпретований як approved.
+- [ ] Check that `dismiss`, STOP and an unfinished GrillMe session create no receipt.
+- [ ] Verify EXHAUSTED can never count as approved.
 
-Очікування: нові тести падають, бо `RunCheckpoint` поки не зберігає trusted
+The tests should fail because `RunCheckpoint` has no record of the trusted
 transition.
 
-## Task 2 — Зберігання та backward-compatible відновлення receipt
+## Task 2 — Persist receipts and recover older checkpoints
 
 **Files:**
 
 - Modify: `flowai/engine.py`
 - Test: `tests/test_core.py`
 
-- [ ] Додати до `RunCheckpoint` поле
+- [ ] Add the following field to `RunCheckpoint`,
   `task_transition_receipts: dict[str, dict[str, Any]]`.
-- [ ] Додати поле в `to_dict()` і толерантний `from_dict()` без зміни формату
+- [ ] Add the field to `to_dict()` and a tolerant `from_dict()` while preserving the format of
   `.flowai.json`.
-- [ ] Ключ формувати як `manager_id:task_id`, щоб кілька Tasks Manager не
-  перетирали одне одного.
-- [ ] У `_execute_result()` записувати receipt лише після остаточного branch і
-  лише коли action справді дозволив продовження.
-- [ ] Зберігати receipt до dispatch, щоб аварія після Result не втратила
-  підтвердження.
-- [ ] Для старих checkpoint реалізувати recovery із Result history: якщо запис
-  містить `branch=true`, `task_id`, а task уже є у `completed_task_ids`, створити
-  міграційний receipt. Для Result із `wait_for_confirmation=true` такий
-  завершений запис вважати підтвердженим користувачем.
-- [ ] Recovery має бути idempotent і не змінювати актуальні receipts.
+- [ ] Use `manager_id:task_id` as the key so multiple Tasks Manager nodes
+  cannot overwrite one another.
+- [ ] In `_execute_result()`, wait for the final branch and record a receipt
+  only if the action allowed the run to continue.
+- [ ] Save the receipt before dispatch so a crash after Result cannot lose
+  the confirmation.
+- [ ] Recover old checkpoints from Result history. When a record has
+  `branch=true` and `task_id` and the task appears in `completed_task_ids`, create
+  a migrated receipt. For Result with `wait_for_confirmation=true`, treat
+  the completed record as confirmation by the user.
+- [ ] Make recovery idempotent and preserve current receipts.
 
-## Task 3 — Передача receipt наступній задачі як системного контексту
+## Task 3 — Pass the receipt to the next task as system context
 
 **Files:**
 
@@ -187,55 +187,55 @@ transition.
 - Modify: `flowai/models.py`
 - Test: `tests/test_core.py`
 
-- [ ] Додати останній receipt попереднього task у data-вихід Tasks Manager як
+- [ ] Expose the previous task's latest receipt in the Tasks Manager data output as
   `previous_task_transition`.
-- [ ] Автоматично додавати окремий розділ `# Підтверджений перехід Flow` до
-  developer instructions Prompt Reviewer, Executor і Task Reviewer.
-- [ ] Явно зазначити: це авторитетний доказ попереднього Result TRUE; stale
-  доменний progress-файл треба синхронізувати як першу атомарну дію поточного
-  task, якщо сам task вимагає такої синхронізації.
-- [ ] Не дозволяти Prompt Reviewer перетворювати pre-confirmation marker на
-  умову, яку неможливо виконати. Він має зберігати формулювання активного task
-  «на початку познач попередній крок approved».
-- [ ] Не передавати receipts від іншого Tasks Manager або старішого task.
-- [ ] Додати receipt до protocol/work-review для діагностики.
+- [ ] Automatically add a `# Confirmed Flow transition` section to the
+  developer instructions for Prompt Reviewer, Executor and Task Reviewer.
+- [ ] State that this is authoritative evidence of the previous Result TRUE.
+  If the current task requires synchronization, the first atomic operation
+  should update the stale project progress file.
+- [ ] Keep Prompt Reviewer from turning a pre-confirmation marker into an
+  impossible precondition. Preserve instructions in the active task such
+  as “Mark the previous step approved at the start.”
+- [ ] Exclude receipts from other Tasks Manager nodes or earlier tasks.
+- [ ] Include the receipt in the protocol and work review for diagnostics.
 
-## Task 4 — Регресійний тест фактичної помилки Step 01 → Step 02
+## Task 4 — Regression test for the Step 01 → Step 02 failure
 
 **Files:**
 
 - Modify: `tests/test_core.py`
 
-- [ ] Створити тимчасовий `progress.json` зі
+- [ ] Create a temporary `progress.json` containing
   `selection_status="awaiting_confirmation"`.
-- [ ] Провести Step 01 через QA TRUE і ручне підтвердження.
-- [ ] Перевірити, що Step 02 отримує receipt навіть якщо файл ще stale.
-- [ ] Імітований Executor має атомарно оновити progress до `approved` і
-  продовжити побудову Step 02, а не повернути self-blocking FALSE.
-- [ ] Перевірити, що без receipt такий самий stale progress коректно блокує
-  роботу.
-- [ ] Перевірити відновлення поточного старого checkpoint після перезапуску
+- [ ] Run Step 01 through QA TRUE and manual confirmation.
+- [ ] Check that Step 02 receives the receipt while the file is still stale.
+- [ ] Have the simulated Executor atomically update the status to `approved` and
+  start Step 02 without returning a self-blocking FALSE.
+- [ ] Confirm that the same stale state blocks work in the absence of a
+  receipt.
+- [ ] Verify that the existing legacy checkpoint recovers after restarting
   FlowAI.
 
-## Task 5 — Падаючі тести hidden Codex launch
+## Task 5 — Write failing tests for console-free Codex startup
 
 **Files:**
 
 - Create: `tests/test_codex_process.py`
 
-- [ ] Перевірити, що на Windows wrapper додає `CREATE_NO_WINDOW` до вже наявних
-  creation flags, а не перезаписує їх.
-- [ ] Перевірити `STARTF_USESHOWWINDOW` і `SW_HIDE`.
-- [ ] Перевірити збереження `stdin/stdout/stderr`, `cwd`, `env`, `text`,
-  `encoding` та інших kwargs SDK.
-- [ ] Перевірити, що на Linux/macOS kwargs не змінюються.
-- [ ] Перевірити, що transport-модуль SDK відновлюється у `finally`, навіть
-  якщо конструктор Codex кидає виняток.
-- [ ] Перевірити lock двома конкурентними фабричними викликами.
-- [ ] Перевірити version-gated fallback, якщо transport module або його
-  `subprocess` недоступні.
+- [ ] Verify that the Windows wrapper combines `CREATE_NO_WINDOW` with the existing
+  creation flags and preserves their values.
+- [ ] Check `STARTF_USESHOWWINDOW` and `SW_HIDE`.
+- [ ] Verify that `stdin/stdout/stderr`, `cwd`, `env`, `text`,
+  `encoding` and other SDK keyword arguments remain intact.
+- [ ] Check that keyword arguments stay unchanged on Linux and macOS.
+- [ ] Confirm that `finally` restores the SDK transport module even
+  if the Codex constructor raises an exception.
+- [ ] Test the lock using two concurrent factory calls.
+- [ ] Check the version-specific fallback when the transport module or
+  its `subprocess` attribute is unavailable.
 
-## Task 6 — Централізований запуск Codex без консолі
+## Task 6 — Centralize console-free Codex startup
 
 **Files:**
 
@@ -244,40 +244,40 @@ transition.
 - Modify: `flowai/codex_auth.py`
 - Test: `tests/test_codex_process.py`
 
-- [ ] Реалізувати `create_codex(config=None)` або контекстну фабрику з proxy
+- [ ] Implement `create_codex(config=None)` or a context manager that proxies the
   transport subprocess.
-- [ ] У `CodexAdapter._start_client()` використовувати тільки цю фабрику.
-- [ ] Переконатися, що `_restart_client()` проходить тим самим шляхом і не може
-  повторно показати console window.
-- [ ] Перевести `available_models()`, `read_codex_user()` і
-  `logout_codex_user()` на фабрику.
-- [ ] Не змінювати `login_status()`, окрім переходу на спільний helper flags за
-  бажанням: він уже використовує `CREATE_NO_WINDOW`.
-- [ ] Зберегти наявний `guard_subprocess_tree()` після створення SDK client.
-- [ ] Перевірити, що STOP усе ще interrupt-ить turn і закриває повне дерево
+- [ ] Use only this factory in `CodexAdapter._start_client()`.
+- [ ] Ensure `_restart_client()` takes the same path without reopening a
+  console window.
+- [ ] Switch `available_models()`, `read_codex_user()` and
+  `logout_codex_user()` to the factory.
+- [ ] Keep `login_status()` unchanged unless sharing the flags helper is useful.
+  It already sets `CREATE_NO_WINDOW`.
+- [ ] Keep the existing `guard_subprocess_tree()` after SDK client creation.
+- [ ] Check that STOP still interrupts the turn and closes the full process tree of
   `codex.exe/node_repl.exe`.
 
-## Task 7 — Інтеграційна перевірка Windows і документація
+## Task 7 — Windows integration checks and documentation
 
 **Files:**
 
 - Modify: `tests/test_process_guard.py`
 - Modify: `FLOWAI_NODE_GUIDE.md`
 
-- [ ] Windows-only test: запустити консольний child через той самий hidden
-  launcher і перевірити, що для його PID немає видимого top-level console HWND.
-- [ ] Запустити агентську ноду, дочекатися app-server і перевірити stdout JSON-RPC
-  та отримання відповіді.
-- [ ] Примусово перезапустити transport і перевірити відсутність другого
-  консольного flash.
-- [ ] Натиснути PAUSE під час turn: процес лишається живим, консоль не з'являється.
-- [ ] Натиснути STOP під час turn: повне process tree завершується без зависання.
-- [ ] Перезапустити FlowAI на paused Result і переконатися, що transition receipt
-  відновився з checkpoint.
-- [ ] Доповнити Node Guide: внутрішній receipt є джерелом істини для переходу,
-  але не замінює QA активного кроку.
+- [ ] On Windows, start a console child through the same launcher and
+  verify that its PID has no visible top-level console HWND.
+- [ ] Run an agent node, wait for app-server and verify JSON-RPC on stdout
+  and receipt of the response.
+- [ ] Force a transport restart and check that there is no second flash
+  of a console window.
+- [ ] Press PAUSE during a turn. The process should stay alive without opening a console.
+- [ ] Press STOP during a turn. The full process tree should exit without hanging.
+- [ ] Restart FlowAI with a paused Result and check that the transition receipt
+  is recovered from the checkpoint.
+- [ ] Document how the receipt confirms a transition in the Node Guide.
+  Make clear that the active step still requires QA.
 
-## Команди перевірки
+## Verification commands
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests\test_core.py -q
@@ -286,26 +286,26 @@ transition.
 .\.venv\Scripts\python.exe -m ruff check flowai tests
 ```
 
-## Критерії приймання
+## Acceptance criteria
 
-- Після ручного підтвердження Result TRUE наступний task завжди бачить trusted
-  receipt попереднього task.
-- Старий `progress.json` не створює self-block, якщо активний task прямо вимагає
-  синхронізувати його після підтвердженого переходу.
-- FALSE, dismiss, PAUSE, незавершений GrillMe та STOP не створюють фальшивого
+- After manual confirmation of Result TRUE, the next task always receives
+  the trusted receipt for the previous task.
+- A stale `progress.json` cannot block a task that explicitly requires
+  synchronization after a confirmed transition.
+- FALSE, dismiss, PAUSE, an unfinished GrillMe session and STOP cannot create false
   approval.
-- Старі checkpoint відновлюють receipt без ручного редагування JSON.
-- Під час першого запуску agent node, transport restart, account read і model
-  list користувач не бачить вікна `codex.exe`, `cmd.exe` або PowerShell.
-- JSON-RPC stdio, логування stderr, authentication, PAUSE, STOP і Job Object
-  cleanup працюють як до зміни.
-- Жодних правок у `.venv/site-packages`.
-- Повні pytest і ruff проходять.
+- Old checkpoints recover receipts without manual JSON edits.
+- When starting an agent, restarting the transport, reading an account or
+  listing models, no `codex.exe`, `cmd.exe` or PowerShell window appears.
+- JSON-RPC stdio, stderr logging, authentication, PAUSE, STOP and Job Object
+  cleanup retain their existing behavior.
+- The contents of `.venv/site-packages` stay unchanged.
+- The full pytest suite and Ruff checks pass.
 
-## Не входить у цей план
+## Out of scope
 
-- Автоматичне редагування рушієм довільних `progress.json` користувацьких
-  проєктів.
-- Приховування термінала, який користувач сам явно відкрив.
-- Обхід QA або автоматичне прийняття наступного task.
-- Зміна семантики кнопок PAUSE/STOP/GrillMe.
+- Automatic engine edits to arbitrary `progress.json` files in user
+  projects.
+- Hiding a terminal that the user opened explicitly.
+- Skipping QA or automatically approving the next task.
+- Changing the behavior of PAUSE, STOP or GrillMe.

@@ -1,22 +1,21 @@
-# Довідники для AI
+# Flow authoring guides
 
-Практичні довідники поточної реалізації FlowAI, звірені 3 вересня 2026 року.
+Use these guides when building and reviewing a Flow or configuring the MCP authoring agent.
 
-| Довідник | Призначення |
+| Guide | What it covers |
 | --- | --- |
-| [Калібрація Flow](calibration.md) | Аналіз невдалої спроби та погодження правок Executor/QA |
-| [Deep research](deep-research.md) | Дослідження за категоріями через MD-інструкції, джерела й QA |
-| [Специфікація нод](../FLOWAI_NODE_GUIDE.md) | Типи блоків, поля JSON, маршрути та валідація |
-| [Посібник користувача](../DOCUMENTATION.md) | Інтерфейс, запуск, пауза, відновлення й діагностика |
+| [Calibration](calibration.md) | Diagnose rejected attempts and approve changes to the executor and QA |
+| [Deep research](deep-research.md) | Research by category with Markdown instructions, sources and QA |
+| [Node and edge reference](../FLOWAI_NODE_GUIDE.md) | Node types, JSON fields, routing and validation |
+| [User guide](../DOCUMENTATION.md) | Desktop UI, execution, pause, recovery and troubleshooting |
 
-## Доступ через MCP
+## Access through MCP
 
-Усе, що лежить у цій папці як `*.md`, автоматично стає доступним агенту, який
-складає Flow, через MCP-інструменти `list_guides` і `read_guide`. Код при цьому
-не змінюється — достатньо покласти файл сюди.
+The server exposes Markdown files in this directory through `list_guides` and
+`read_guide`. To add a guide, save a `.md` file here. The first level-one
+heading becomes its title and the first paragraph becomes its description.
+Use level-two headings for sections the agent can request separately through
+`read_guide(name, section)`.
 
-Формат: перший заголовок `#` стає назвою довідника, перший абзац — коротким
-описом у списку. Розділи `##` можна читати окремо через `read_guide(name, section)`.
-
-Приклади того, що варто сюди класти: рекомендації, коли який блок доречний;
-шаблони формулювання завдань; типові помилки під час складання Flow.
+Useful additions include advice on choosing nodes, sample task prompts and
+common graph design mistakes.

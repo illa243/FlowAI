@@ -1,0 +1,162 @@
+{
+  "format_version": 2,
+  "name": "Five-stage asset queue",
+  "nodes": [
+    {
+      "id": "Queue",
+      "kind": "tasks_manager",
+      "title": "Queue",
+      "x": 0,
+      "y": 0,
+      "config": {
+        "tasks": [
+          {
+            "id": "task_01_select_restore_remove",
+            "prompt": "Classify the sample objects as RESTORE or REMOVE.",
+            "attachments": [
+              "references/map.png",
+              "references/layers.json",
+              "references/grid.txt"
+            ]
+          },
+          {
+            "id": "task_02_define_damage_language",
+            "prompt": "Define consistent damage and wear rules.",
+            "attachments": [
+              "references/map.png",
+              "references/layers.json",
+              "references/grid.txt"
+            ]
+          },
+          {
+            "id": "task_03_build_immutable_base",
+            "prompt": "Build the immutable base and keep ENVIRONMENT OVERLAYS separate.",
+            "attachments": [
+              "references/map.png",
+              "references/layers.json",
+              "references/grid.txt"
+            ]
+          },
+          {
+            "id": "task_04_extract_restored_assets",
+            "prompt": "Extract the restored assets and record their bounding boxes.",
+            "attachments": [
+              "references/map.png",
+              "references/layers.json",
+              "references/grid.txt"
+            ]
+          },
+          {
+            "id": "task_05_generate_broken_and_assemble",
+            "prompt": "Create the damaged versions and assemble the scene.",
+            "attachments": [
+              "references/map.png",
+              "references/layers.json",
+              "references/grid.txt"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "Planner",
+      "kind": "prompt_reviewer",
+      "title": "Planner",
+      "x": 320,
+      "y": 0,
+      "config": {
+        "output_schema": {
+          "stage": "1/5|2/5|3/5|4/5|5/5",
+          "improved_prompt": "string"
+        }
+      }
+    },
+    {
+      "id": "Executor",
+      "kind": "executor",
+      "title": "Executor",
+      "x": 640,
+      "y": 0,
+      "config": {
+        "output_format": "json",
+        "output_schema": {
+          "task_id": "task_01...task_05",
+          "description": "string"
+        }
+      }
+    },
+    {
+      "id": "Review",
+      "kind": "task_reviewer",
+      "title": "Review",
+      "x": 960,
+      "y": 0,
+      "config": {
+        "sandbox": "read-only",
+        "criteria_node": "Queue",
+        "instructions": "Check the current task. Require score>=95 for acceptance.",
+        "pass_threshold": 95
+      }
+    },
+    {
+      "id": "Outcome",
+      "kind": "result",
+      "title": "Outcome",
+      "x": 1280,
+      "y": 0,
+      "config": {
+        "true_limit": 5
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "source": "Queue",
+      "target": "Planner",
+      "source_port": "next",
+      "source_path": "data.prompt",
+      "target_variable": "entry_prompt"
+    },
+    {
+      "id": "e2",
+      "source": "Planner",
+      "target": "Executor",
+      "source_port": "out",
+      "source_path": "data.improved_prompt",
+      "target_variable": "prompt"
+    },
+    {
+      "id": "e3",
+      "source": "Executor",
+      "target": "Review",
+      "source_port": "out",
+      "source_path": "data",
+      "target_variable": "work"
+    },
+    {
+      "id": "e4",
+      "source": "Review",
+      "target": "Outcome",
+      "source_port": "out",
+      "source_path": "data",
+      "target_variable": "review"
+    },
+    {
+      "id": "e5",
+      "source": "Outcome",
+      "target": "Queue",
+      "source_port": "true",
+      "source_path": "data",
+      "target_variable": "input"
+    },
+    {
+      "id": "e6",
+      "source": "Outcome",
+      "target": "Executor",
+      "source_port": "false",
+      "source_path": "data.retry_context",
+      "target_variable": "prompt"
+    }
+  ]
+}

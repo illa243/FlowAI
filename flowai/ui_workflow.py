@@ -3,18 +3,16 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from .quality_control import normalize_issue
+from .quality_control import issue_is_blocking, normalize_issue
+from .runtime_state import file_sha256
 
 CONFIRMATION_MODES = frozenset(
     {"standard", "plan_approval", "variant_selection", "asset_approval"}
-)
-QA_BLOCKING_CATEGORIES = frozenset(
-    {"visual_mismatch", "technical_blocker", "missing_requirement"}
 )
 REFERENCE_IMAGE_SUFFIXES = frozenset(
     {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
@@ -40,19 +38,11 @@ def payload_sha256(value: Any) -> str:
 def _external_or_workspace_path(raw: Any, workspace: Path) -> Path:
     raw_text = str(raw or "").strip()
     if not raw_text:
-        raise ReferenceAnalysisCacheError("Не вказано шлях кешу UI-референсів")
+        raise ReferenceAnalysisCacheError("No UI reference cache path specified")
     path = Path(raw_text).expanduser()
     if not path.is_absolute():
         path = workspace / path
     return path.resolve()
-
-
-def _file_sha256(path: Path) -> str:
-    digest = sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest().lower()
 
 
 def _reference_library_sha256(files: list[dict[str, Any]]) -> str:
@@ -84,24 +74,24 @@ def validate_reference_analysis_cache(
     )
     if not source_dir.is_dir():
         raise ReferenceAnalysisCacheError(
-            f"Тека UI-референсів не існує: {source_dir}"
+            f"UI reference directory does not exist: {source_dir}"
         )
     if not manifest_path.is_file():
         raise ReferenceAnalysisCacheError(
-            f"Manifest аналізу UI-референсів не знайдено: {manifest_path}"
+            f"UI reference analysis manifest not found: {manifest_path}"
         )
     if not analysis_path.is_file():
         raise ReferenceAnalysisCacheError(
-            f"Записаний аналіз UI-референсів не знайдено: {analysis_path}"
+            f"Saved UI reference analysis not found: {analysis_path}"
         )
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise ReferenceAnalysisCacheError(
-            f"Manifest UI-референсів пошкоджений: {manifest_path}"
+            f"Corrupt UI reference manifest: {manifest_path}"
         ) from exc
     if not isinstance(manifest, dict) or not isinstance(manifest.get("files"), list):
-        raise ReferenceAnalysisCacheError("Manifest UI-референсів має невірну схему")
+        raise ReferenceAnalysisCacheError("Invalid UI reference manifest schema")
 
     current_paths = sorted(
         (
@@ -122,24 +112,24 @@ def validate_reference_analysis_cache(
         removed = sorted(set(manifest_files) - set(current_names))
         details: list[str] = []
         if added:
-            details.append("додано: " + ", ".join(added[:5]))
+            details.append("added: " + ", ".join(added[:5]))
         if removed:
-            details.append("видалено: " + ", ".join(removed[:5]))
+            details.append("removed: " + ", ".join(removed[:5]))
         raise ReferenceAnalysisCacheError(
-            "Набір UI-референсів змінився (" + "; ".join(details) + ")"
+            "The set of UI references changed (" + "; ".join(details) + ")"
         )
 
     verified: list[dict[str, Any]] = []
     changed: list[str] = []
     for path, relative in zip(current_paths, current_names, strict=True):
-        actual = _file_sha256(path)
+        actual = file_sha256(path).lower()
         expected = str(manifest_files[relative].get("sha256") or "").lower()
         if not expected or actual != expected:
             changed.append(relative)
         verified.append({"relative_path": relative, "sha256": actual})
     if changed:
         raise ReferenceAnalysisCacheError(
-            "Вміст UI-референсів змінився: " + ", ".join(changed[:5])
+            "UI reference contents changed: " + ", ".join(changed[:5])
         )
 
     actual_library_hash = _reference_library_sha256(verified)
@@ -149,17 +139,17 @@ def validate_reference_analysis_cache(
         configured_hash and actual_library_hash != configured_hash
     ):
         raise ReferenceAnalysisCacheError(
-            "SHA-256 бібліотеки UI-референсів не відповідає записаному аналізу"
+            "UI reference library SHA-256 does not match the saved analysis"
         )
     try:
         analysis = analysis_path.read_text(encoding="utf-8-sig").strip()
     except (OSError, UnicodeError) as exc:
         raise ReferenceAnalysisCacheError(
-            f"Не вдалося прочитати аналіз UI-референсів: {analysis_path}"
+            f"Could not read UI reference analysis: {analysis_path}"
         ) from exc
     if not analysis or actual_library_hash not in analysis.casefold():
         raise ReferenceAnalysisCacheError(
-            "Файл аналізу не містить SHA-256 поточної бібліотеки референсів"
+            "The analysis file does not contain the current reference library's SHA-256"
         )
     return {
         "source_dir": str(source_dir),
@@ -337,27 +327,27 @@ def verify_variant_manifest(
     """Verify four project-local PNGs and protect frozen variants by SHA-256."""
 
     if not isinstance(value, dict):
-        raise TypeError("Concept Executor має повернути JSON manifest")
+        raise TypeError("Concept Executor must return a JSON manifest")
     variants = find_variants(value)
     by_id = {str(item.get("variant_id") or "").upper(): item for item in variants}
     expected = {f"V{index:02d}" for index in range(1, 5)}
     if set(by_id) != expected:
-        raise ValueError("Concept round має містити рівно V01, V02, V03 і V04")
+        raise ValueError("A concept round must contain exactly V01, V02, V03 and V04")
 
     normalized: list[dict[str, Any]] = []
     for variant_id in sorted(expected):
         item = dict(by_id[variant_id])
         raw_path = str(item.get("path") or "").strip()
         if not raw_path:
-            raise ValueError(f"{variant_id} не має path")
+            raise ValueError(f"{variant_id} has no path")
         path = workspace_child(workspace, raw_path)
         if not path.is_file() or path.suffix.casefold() != ".png":
-            raise ValueError(f"{variant_id} не є наявним PNG у проєкті: {path}")
-        actual_hash = sha256(path.read_bytes()).hexdigest().upper()
+            raise ValueError(f"{variant_id} must reference an existing PNG inside the project: {path}")
+        actual_hash = file_sha256(path)
         reported_hash = str(item.get("sha256") or "").upper()
         if reported_hash and reported_hash != actual_hash:
             raise ValueError(
-                f"SHA-256 {variant_id} не відповідає файлу: {reported_hash} != {actual_hash}"
+                f"SHA-256 mismatch for {variant_id}: {reported_hash} != {actual_hash}"
             )
         item["variant_id"] = variant_id
         item["path"] = str(path)
@@ -375,27 +365,27 @@ def verify_variant_manifest(
             (item for item in normalized if item["variant_id"] == variant_id), None
         )
         if current is None:
-            raise ValueError(f"Заморожений {variant_id} зник із нового manifest")
+            raise ValueError(f"Frozen variant {variant_id} is missing from the new manifest")
         prior_hash = str(prior.get("sha256") or "").upper()
         if prior_hash and current["sha256"] != prior_hash:
-            raise ValueError(f"Executor змінив заморожений {variant_id}")
+            raise ValueError(f"Executor changed frozen variant {variant_id}")
         prior_path = str(prior.get("path") or "").strip()
         if prior_path and workspace_child(workspace, prior_path) != Path(
             current["path"]
         ).resolve():
-            raise ValueError(f"Executor підмінив шлях замороженого {variant_id}")
+            raise ValueError(f"Executor changed the path of frozen variant {variant_id}")
 
     enriched = dict(value)
     enriched["variants"] = normalized
     round_id = str(value.get("round_id") or "").strip()
     if not round_id:
-        raise ValueError("Concept manifest не має round_id")
+        raise ValueError("The concept manifest is missing round_id")
     if previous and payload_sha256(previous.get("variants") or []) != payload_sha256(
         normalized
     ):
         previous_round = str(previous.get("round_id") or "")
         if previous_round and previous_round == round_id:
-            raise ValueError("Новий concept round не може перезаписувати старий round_id")
+            raise ValueError("A new concept round cannot reuse an existing round_id")
     enriched["round_id"] = round_id
     enriched["manifest_sha256"] = payload_sha256(normalized)
     return enriched
@@ -409,9 +399,8 @@ def normalized_qa_issues(review: dict[str, Any]) -> list[dict[str, Any]]:
             if not isinstance(item, dict):
                 continue
             issue = normalize_issue(item)
-            if not str(issue.get("description") or "").strip():
-                continue
-            issues.append(issue)
+            if issue_is_blocking(issue) or str(issue.get("description") or "").strip():
+                issues.append(issue)
     if not issues and not bool(review.get("verdict", False)):
         fixes = review.get("must_fix")
         source = fixes if isinstance(fixes, list) else []
@@ -437,9 +426,7 @@ def normalized_qa_issues(review: dict[str, Any]) -> list[dict[str, Any]]:
 def blocking_defect_ids(review: dict[str, Any]) -> list[str]:
     ids: list[str] = []
     for issue in normalized_qa_issues(review):
-        category = str(issue.get("category") or "")
-        severity = str(issue.get("severity") or "blocking")
-        if severity == "blocking" or category in QA_BLOCKING_CATEGORIES:
+        if issue_is_blocking(issue):
             defect_id = str(issue.get("defect_id") or "")
             if defect_id and defect_id not in ids:
                 ids.append(defect_id)
@@ -447,11 +434,7 @@ def blocking_defect_ids(review: dict[str, Any]) -> list[str]:
 
 
 def has_non_overridable_issues(review: dict[str, Any]) -> bool:
-    return any(
-        str(issue.get("category") or "") in QA_BLOCKING_CATEGORIES
-        or str(issue.get("severity") or "") == "blocking"
-        for issue in normalized_qa_issues(review)
-    )
+    return any(issue_is_blocking(issue) for issue in normalized_qa_issues(review))
 
 
 def workspace_child(workspace: Path, relative: str | Path) -> Path:
@@ -464,7 +447,7 @@ def workspace_child(workspace: Path, relative: str | Path) -> Path:
     try:
         candidate.relative_to(root)
     except ValueError as exc:
-        raise ValueError(f"Шлях виходить за межі проєкту: {candidate}") from exc
+        raise ValueError(f"Path is outside the project: {candidate}") from exc
     return candidate
 
 
@@ -487,7 +470,7 @@ def validate_declared_output_paths(value: Any, workspace: Path) -> list[str]:
             return
         path = workspace_child(workspace, text)
         if not path.is_file():
-            raise ValueError(f"Задекларований output не існує: {path}")
+            raise ValueError(f"Declared output does not exist: {path}")
         normalized = str(path)
         if normalized not in found:
             found.append(normalized)
@@ -528,7 +511,7 @@ def append_ui_learning(
     log.parent.mkdir(parents=True, exist_ok=True)
     profile.parent.mkdir(parents=True, exist_ok=True)
     payload = dict(event)
-    payload.setdefault("timestamp", datetime.now(UTC).isoformat())
+    payload.setdefault("timestamp", datetime.now(timezone.utc).isoformat())
     with log.open("a", encoding="utf-8", newline="\n") as stream:
         stream.write(canonical_json(payload) + "\n")
 
@@ -560,26 +543,26 @@ def append_ui_learning(
     lines = [
         "# UI Project Profile",
         "",
-        "Цей файл оновлюється FlowAI з QA та підтверджених рішень користувача.",
+        "FlowAI updates this file using QA feedback and confirmed user decisions.",
         "",
-        "## Пріоритет",
+        "## Priority",
         "",
-        "Поточні правки користувача → task/spec → цей profile → modern-ui → QA.",
+        "Current user revisions → task/spec → this profile → modern-ui → QA.",
         "",
-        "## Активні рішення користувача",
+        "## Active user decisions",
         "",
     ]
     lines.extend(f"- {item}" for item in requirements[-20:])
     if not requirements:
-        lines.append("- Поки що немає.")
-    lines.extend(["", "## Відомі дефекти та правила", ""])
+        lines.append("- None yet.")
+    lines.extend(["", "## Known issues and rules", ""])
     lines.extend(f"- `{key}`: {value}" for key, value in sorted(defects.items()))
     if not defects:
-        lines.append("- Поки що немає.")
-    lines.extend(["", "## Прийняті артефакти", ""])
+        lines.append("- None yet.")
+    lines.extend(["", "## Accepted artifacts", ""])
     lines.extend(f"- {item}" for item in accepted[-20:])
     if not accepted:
-        lines.append("- Поки що немає.")
+        lines.append("- None yet.")
     profile.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
     return log, profile
 
@@ -607,10 +590,10 @@ class PhotoshopAutomation:
 
     def preflight(self) -> Path:
         if os.name != "nt":
-            raise PhotoshopAutomationError("Photoshop automation підтримується лише у Windows")
+            raise PhotoshopAutomationError("Photoshop automation is available only on Windows")
         executable = self.executable()
         if executable is None:
-            raise PhotoshopAutomationError("Adobe Photoshop 2022 або новіший не знайдено")
+            raise PhotoshopAutomationError("Adobe Photoshop 2022 or later was not found")
         self.runtime.mkdir(parents=True, exist_ok=True)
         return executable
 
@@ -644,21 +627,21 @@ class PhotoshopAutomation:
             check=False,
         )
         if completed.returncode:
-            detail = (completed.stderr or completed.stdout or "невідома помилка").strip()
-            raise PhotoshopAutomationError(f"Photoshop JSX не виконано: {detail}")
+            detail = (completed.stderr or completed.stdout or "unknown error").strip()
+            raise PhotoshopAutomationError(f"Photoshop JSX failed: {detail}")
         return jsx_path
 
     def validate_psd(self, psd_path: Path) -> dict[str, Any]:
         psd = workspace_child(self.workspace, psd_path)
         if not psd.is_file() or psd.suffix.lower() != ".psd":
-            raise PhotoshopAutomationError(f"PSD не знайдено: {psd}")
+            raise PhotoshopAutomationError(f"PSD not found: {psd}")
         token = sha256(str(psd).encode("utf-8")).hexdigest()[:12]
         report = workspace_child(
             self.workspace, self.runtime / f"validation-{token}.json"
         )
-        # Звіт має бути доказом саме цього прогону. Імʼя залежить лише від
-        # шляху PSD, тож файл із попередньої перевірки лежав би на місці й
-        # пройшов би як свіжий, навіть якби Photoshop нічого не записав.
+        # The report must prove this run succeeded. Its name depends only on
+        # the PSD path, so a previous report could pass as a new one even
+        # if Photoshop wrote nothing during this run.
         report.unlink(missing_ok=True)
         psd_js = str(psd).replace("\\", "/").replace('"', '\\"')
         report_js = str(report).replace("\\", "/").replace('"', '\\"')
@@ -686,13 +669,13 @@ doc.close(SaveOptions.DONOTSAVECHANGES);
 '''
         self.run_jsx(jsx, name=f"validate-{token}.jsx")
         if not report.is_file():
-            raise PhotoshopAutomationError("Photoshop не створив validation report")
+            raise PhotoshopAutomationError("Photoshop did not create a validation report")
         try:
             result = json.loads(report.read_text(encoding="utf-8-sig"))
         except (OSError, json.JSONDecodeError) as exc:
-            raise PhotoshopAutomationError("Некоректний Photoshop validation report") from exc
+            raise PhotoshopAutomationError("Invalid Photoshop validation report") from exc
         if not isinstance(result, dict) or not result.get("opened"):
-            raise PhotoshopAutomationError("Photoshop не зміг повторно відкрити PSD")
+            raise PhotoshopAutomationError("Photoshop could not reopen the PSD")
         result["psd_path"] = str(psd)
         result["report_path"] = str(report)
         return result

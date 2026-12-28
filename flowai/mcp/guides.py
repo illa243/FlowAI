@@ -52,7 +52,7 @@ def read_guide(name: str, section: str = "") -> str:
     """Read a complete guide or one matching Markdown section."""
     path = _files().get(name)
     if path is None:
-        raise ValueError(f"Довідник «{name}» не знайдено")
+        raise ValueError(f"Guide “{name}” not found")
     text = path.read_text(encoding="utf-8", errors="replace")
     if not section:
         return text
@@ -61,7 +61,7 @@ def read_guide(name: str, section: str = "") -> str:
     )
     match = pattern.search(text)
     if match is None:
-        raise ValueError(f"Розділ «{section}» у довіднику «{name}» не знайдено")
+        raise ValueError(f"Section “{section}” not found in guide “{name}”")
     heading = match.group(0).lstrip()
     level = len(heading) - len(heading.lstrip("#"))
     tail = text[match.start() :]

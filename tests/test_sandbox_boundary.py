@@ -1,8 +1,8 @@
-"""Чи справді read-only забороняє запис, а не просить про нього.
+"""Verify that read-only mode actually prevents writes.
 
-Sandbox задає лише базову політику. Якщо не передати approval_mode, SDK бере
-ApprovalMode.auto_review: агент упирається в стіну, просить ескалацію — і її
-схвалює автоматичний рецензент, без людини й без відома FlowAI.
+Sandbox sets only the base policy. Omitting approval_mode causes the SDK to use
+ApprovalMode.auto_review: An agent can then request permission when blocked, and
+an automatic reviewer can approve without notifying the user or FlowAI.
 """
 
 from __future__ import annotations
@@ -18,10 +18,10 @@ from flowai import codex_adapter
 
 @pytest.fixture(autouse=True)
 def _real_codex_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Тут потрібен справжній шлях run_agent, а не заглушка.
+    """This test exercises the real run_agent path.
 
-    test_grill_ui ставить FLOWAI_FAKE_CODEX при імпорті модуля й не прибирає,
-    тож у повному прогоні змінна витікає сюди.
+    test_grill_ui sets FLOWAI_FAKE_CODEX at import time without clearing it,
+    so a full run may leave the variable set for this test.
     """
 
     monkeypatch.delenv("FLOWAI_FAKE_CODEX", raising=False)
@@ -29,7 +29,7 @@ def _real_codex_path(monkeypatch: pytest.MonkeyPatch) -> None:
 
 class _Turn:
     status = None
-    final_response = "готово"
+    final_response = "done"
     items: ClassVar[list[Any]] = []
     usage = None
 
@@ -42,7 +42,7 @@ class _Thread:
 
 
 class RecordingClient:
-    """Клієнт із сигнатурою реального SDK, який лише запамʼятовує kwargs."""
+    """Record kwargs using the same signature as the real SDK."""
 
     def __init__(self) -> None:
         self.kwargs: dict[str, Any] = {}
@@ -67,7 +67,7 @@ class RecordingClient:
 
 
 class LegacyClient:
-    """Старий SDK без approval_mode — його не можна ламати зайвим kwarg."""
+    """Older SDKs lack approval_mode and reject unexpected keyword arguments."""
 
     def __init__(self) -> None:
         self.kwargs: dict[str, Any] = {}
@@ -82,7 +82,7 @@ def _run(client: object, sandbox: str) -> None:
     adapter._module = openai_codex
     adapter._client = client
     adapter.run_agent(
-        prompt="Перевір результат",
+        prompt="Review the result",
         developer_instructions="",
         model="gpt-5.6-sol",
         sandbox=sandbox,
@@ -109,7 +109,7 @@ def test_a_writing_node_keeps_the_automatic_reviewer() -> None:
 
 
 def test_an_unknown_sandbox_value_is_treated_as_read_only() -> None:
-    """Невідоме значення вже падало в read_only — межа має падати разом із ним."""
+    """Unknown values fall back to read_only. Apply the same approval boundary."""
 
     client = RecordingClient()
 

@@ -33,23 +33,24 @@ def resolve_path(value: Any, path: str, default: Any = None) -> Any:
 
 
 def clip(text: str, limit: int | None) -> str:
-    """Обрізати текст із явною позначкою, скільки саме не показано.
+    """Truncate text and show exactly how many characters were omitted.
 
-    Без позначки скорочення виглядає як обірваний файл: агент не бачить,
-    що частина матеріалу лишилася на диску, і починає здогадуватися.
+    A missing truncation marker looks like a broken file. Tell the
+    agent that the remaining material is still on disk to avoid guesswork.
     """
     if limit is None or limit <= 0 or len(text) <= limit:
         return text
     omitted = len(text) - limit
-    return text[:limit] + f"\n… [скорочено {omitted} символів]"
+    unit = "character" if omitted == 1 else "characters"
+    return text[:limit] + f"\n… [{omitted} {unit} omitted]"
 
 
 def stringify(value: Any, *, limit: int | None = None) -> str:
-    """Звести значення до тексту.
+    """Convert a value to text.
 
-    `limit` ставиться лише там, де текст іде в промпт. Дані, які течуть по
-    ребрах Flow, серіалізуються без стелі — обрізаний трансформ був би
-    мовчазним псуванням даних, а не економією контексту.
+    `limit` applies only to prompt text. Values traveling along Flow
+    edges must be serialized in full. Truncating a transform would
+    silently corrupt the data.
     """
     if isinstance(value, str):
         return clip(value, limit)
@@ -90,12 +91,12 @@ def _evaluate(node: ast.AST, context: dict[str, Any]) -> Any:
             return aliases[node.id]
         if node.id in context:
             return context[node.id]
-        raise UnsafeExpression(f"Невідома змінна: {node.id}")
+        raise UnsafeExpression(f"Unknown variable: {node.id}")
     if isinstance(node, ast.Attribute):
         parent = _evaluate(node.value, context)
         if isinstance(parent, Mapping):
             return parent.get(node.attr)
-        raise UnsafeExpression("Доступ до атрибутів дозволений лише для даних Flow")
+        raise UnsafeExpression("Attribute access is restricted to Flow data")
     if isinstance(node, ast.Subscript):
         parent = _evaluate(node.value, context)
         key = _evaluate(node.slice, context)
@@ -115,7 +116,7 @@ def _evaluate(node: ast.AST, context: dict[str, Any]) -> Any:
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
         return not _evaluate(node.operand, context)
     if isinstance(node, ast.BoolOp):
-        values = [_evaluate(item, context) for item in node.values]
+        values = (_evaluate(item, context) for item in node.values)
         if isinstance(node.op, ast.And):
             return all(values)
         if isinstance(node.op, ast.Or):
@@ -145,12 +146,12 @@ def _evaluate(node: ast.AST, context: dict[str, Any]) -> Any:
             elif isinstance(operator, ast.IsNot):
                 matched = left is not right
             else:
-                raise UnsafeExpression("Цей оператор не підтримується")
+                raise UnsafeExpression("Unsupported operator")
             if not matched:
                 return False
             left = right
         return True
-    raise UnsafeExpression(f"Недозволений вираз: {type(node).__name__}")
+    raise UnsafeExpression(f"Expression not allowed: {type(node).__name__}")
 
 
 def extract_json(text: str) -> Any | None:
@@ -181,11 +182,11 @@ def extract_json(text: str) -> Any | None:
 
 
 def _balanced_end(text: str, start: int) -> int | None:
-    """Кінець збалансованого JSON-блоку, що починається на `start`.
+    """End of the balanced JSON block that begins at `start`.
 
-    Перебір усіх кінцевих позицій коштував O(n²): довга відповідь із
-    незакритою дужкою займала десятки секунд. Один прохід із урахуванням
-    рядків і екранування дає ту саму межу за O(n).
+    Trying every possible end position took O(n²) time. A long response
+    with an unclosed bracket could stall for tens of seconds. A single
+    pass tracking quotes and escapes finds the same boundary in O(n).
     """
     pairs = {"{": "}", "[": "]"}
     stack: list[str] = []

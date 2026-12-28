@@ -1,8 +1,8 @@
-"""Гігієна контексту: жодне значення не має тихо роздути промпт.
+"""Context hygiene prevents values from silently inflating prompts.
 
-Один випадок уже коштував запуску: підстановка без стелі перетворила вихід
-ноди на промпт у 3.38 млн символів, і транспорт відмовив. Ці тести описують
-межі, за якими це не може повторитися для будь-якої ноди й будь-якого шаблону.
+An unbounded substitution once turned a node's output into
+a 3.38-million-character prompt that the transport rejected.
+These limits must protect every node and template.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from flowai.templating import render_template, stringify
 def fake_codex(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FLOWAI_FAKE_CODEX", "1")
     codex_adapter.FAKE_CALLS.clear()
-    monkeypatch.setattr(codex_adapter, "FAKE_RESPONDER", lambda _call: "ок")
+    monkeypatch.setattr(codex_adapter, "FAKE_RESPONDER", lambda _call: "ok")
 
 
 def edge(
@@ -39,14 +39,14 @@ def edge(
     return item
 
 
-# --- межа підстановки ---------------------------------------------------
+# --- Substitution limit -------------------------------------------------
 
 
 def test_a_value_is_clipped_when_a_limit_is_given() -> None:
     rendered = stringify(["x" * 5_000], limit=500)
 
     assert len(rendered) < 800
-    assert "скорочено" in rendered
+    assert "omitted" in rendered
 
 
 def test_without_a_limit_data_passes_through_untouched() -> None:
@@ -70,10 +70,10 @@ def test_a_template_can_be_rendered_with_a_ceiling() -> None:
     rendered = render_template("{{value}}", context, value_limit=200)
 
     assert len(rendered) < 500
-    assert "скорочено" in rendered
+    assert "omitted" in rendered
 
 
-# --- межі промпту -------------------------------------------------------
+# --- Prompt limits ------------------------------------------------------
 
 
 def big_input_workflow(tmp_path: Path, template: str) -> tuple[Workflow, FlowNode]:
@@ -99,24 +99,24 @@ def agent_prompt(marker: str) -> str:
 
 
 def test_a_huge_substituted_value_cannot_flood_the_prompt(tmp_path: Path) -> None:
-    workflow, _ = big_input_workflow(tmp_path, "# Робота\n{{work}}")
+    workflow, _ = big_input_workflow(tmp_path, "# Work\n{{work}}")
 
     WorkflowRunner(workflow).run()
 
-    prompt = agent_prompt("# Робота")
+    prompt = agent_prompt("# Work")
     assert len(prompt) < PROMPT_VALUE_CHARACTER_LIMIT + 20_000
 
 
 def test_a_huge_unreferenced_input_cannot_flood_the_prompt(tmp_path: Path) -> None:
-    workflow, _ = big_input_workflow(tmp_path, "# Робота без підстановки")
+    workflow, _ = big_input_workflow(tmp_path, "# Work without substitution")
 
     WorkflowRunner(workflow).run()
 
-    prompt = agent_prompt("# Робота без підстановки")
+    prompt = agent_prompt("# Work without substitution")
     assert len(prompt) < PROMPT_VALUE_CHARACTER_LIMIT + 20_000
 
 
-# --- телеметрія ---------------------------------------------------------
+# --- Telemetry ----------------------------------------------------------
 
 
 def collect(workflow: Workflow) -> list[dict[str, Any]]:
@@ -127,7 +127,7 @@ def collect(workflow: Workflow) -> list[dict[str, Any]]:
 
 def test_every_prompt_reports_how_much_context_it_costs(tmp_path: Path) -> None:
     entry = FlowNode.create("entry")
-    entry.config["text"] = "коротке завдання"
+    entry.config["text"] = "short task"
     agent = FlowNode.create("executor")
     workflow = Workflow(
         name="Telemetry",
@@ -139,7 +139,7 @@ def test_every_prompt_reports_how_much_context_it_costs(tmp_path: Path) -> None:
     events = collect(workflow)
 
     prompts = [item for item in events if item.get("type") == "agent_prompt"]
-    assert prompts, "нода мала повідомити про сформований промпт"
+    assert prompts, "the node should have reported the assembled prompt"
     measured = prompts[0]
     assert measured["prompt_characters"] > 0
     assert measured["input_characters"] >= measured["prompt_characters"]
@@ -147,7 +147,7 @@ def test_every_prompt_reports_how_much_context_it_costs(tmp_path: Path) -> None:
 
 
 def test_a_prompt_close_to_the_limit_warns_before_it_breaks(tmp_path: Path) -> None:
-    workflow, agent = big_input_workflow(tmp_path, "# Робота\n{{work}}")
+    workflow, agent = big_input_workflow(tmp_path, "# Work\n{{work}}")
     agent.config["input_character_limit"] = PROMPT_VALUE_CHARACTER_LIMIT + 10_000
 
     events = collect(workflow)
@@ -155,7 +155,7 @@ def test_a_prompt_close_to_the_limit_warns_before_it_breaks(tmp_path: Path) -> N
     warnings = [
         item for item in events if item.get("type") == "context_budget_warning"
     ]
-    assert warnings, "вхід майже вичерпав ліміт, а Flow про це не сказав"
+    assert warnings, "the input nearly reached the limit without a warning"
     assert warnings[0]["input_characters"] > 0
 
 
@@ -168,7 +168,7 @@ def test_a_long_file_list_is_summarised_for_any_agent_node(tmp_path: Path) -> No
     agent.config.update(
         {
             "prompt_source": "template",
-            "prompt": "# Робота\n{{work}}",
+            "prompt": "# Work\n{{work}}",
             "output_format": "text",
         }
     )
@@ -181,10 +181,10 @@ def test_a_long_file_list_is_summarised_for_any_agent_node(tmp_path: Path) -> No
 
     WorkflowRunner(workflow).run()
 
-    prompt = agent_prompt("# Робота")
-    assert "file-0.png" in prompt, "перші шляхи мають лишитися як зразок"
-    assert "file-399.png" not in prompt, "увесь перелік у промпті не потрібен"
-    assert '"count": 400' in prompt, "кількість файлів має лишитися видимою"
+    prompt = agent_prompt("# Work")
+    assert "file-0.png" in prompt, "keep the first paths as examples"
+    assert "file-399.png" not in prompt, "the prompt does not need the complete list"
+    assert '"count": 400' in prompt, "keep the file count visible"
 
 
 def test_a_downstream_node_still_gets_the_full_list_in_the_data(
@@ -206,15 +206,15 @@ def test_a_downstream_node_still_gets_the_full_list_in_the_data(
     runner.run()
 
     kept = runner.outputs[entry.id].data["_generated_files"]
-    assert len(kept) == 400, "стискаємо лише вигляд у промпті, не самі дані"
+    assert len(kept) == 400, "compact only the prompt representation and preserve the data"
 
 
-# --- журнал мутацій -----------------------------------------------------
+# --- Mutation log -------------------------------------------------------
 
 
 def test_the_mutation_ledger_stays_out_of_the_node_output(tmp_path: Path) -> None:
     entry = FlowNode.create("entry")
-    entry.config["text"] = "зроби файл"
+    entry.config["text"] = "create a file"
     agent = FlowNode.create("executor")
     workflow = Workflow(
         name="Ledger",
@@ -225,7 +225,7 @@ def test_the_mutation_ledger_stays_out_of_the_node_output(tmp_path: Path) -> Non
 
     def responder(_call: dict[str, Any]) -> str:
         (tmp_path / "artifact.png").write_bytes(b"png")
-        return "готово"
+        return "done"
 
     codex_adapter.FAKE_RESPONDER = responder
     runner = WorkflowRunner(workflow)
@@ -233,7 +233,7 @@ def test_the_mutation_ledger_stays_out_of_the_node_output(tmp_path: Path) -> Non
 
     data = runner.outputs[agent.id].data
     assert "artifact.png" in str(data["_generated_files"])
-    assert "_file_ledger" not in data, "повний ledger ніхто не читає — він лише вага"
+    assert "_file_ledger" not in data, "the full ledger adds weight without any consumer"
 
 
 def test_a_repeated_pass_replaces_the_ledger_instead_of_piling_it_up(
@@ -249,6 +249,6 @@ def test_a_repeated_pass_replaces_the_ledger_instead_of_piling_it_up(
 
     kept = runner.checkpoint.file_ledgers["node-1"]
     assert len(kept) == 5, (
-        f"ledger виріс до {len(kept)}: кожен прохід накопичується без межі"
+        f"ledger grew to {len(kept)} entries by retaining every pass"
     )
-    assert kept[0]["path"] == "b-0", "у чекпоінті має лишатися останній прохід"
+    assert kept[0]["path"] == "b-0", "the checkpoint must retain the most recent pass"

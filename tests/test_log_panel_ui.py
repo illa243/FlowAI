@@ -39,10 +39,10 @@ def sample_image(target: Path) -> Path:
 
 def test_paths_become_clickable_anchors(tmp_path: Path) -> None:
     application()
-    target = tmp_path / "звіт.md"
-    target.write_text("дані", encoding="utf-8")
+    target = tmp_path / "report-Ω.md"
+    target.write_text("data", encoding="utf-8")
     panel = LogPanel()
-    panel.append_entry(entry(f"Готово: {target}", file_paths=[str(target)]))
+    panel.append_entry(entry(f"Done: {target}", file_paths=[str(target)]))
     panel.flush_log()
     html_text = panel.view.toHtml()
     assert "flowai-file:" in html_text
@@ -53,7 +53,7 @@ def test_activity_line_shows_and_hides() -> None:
     application()
     panel = LogPanel()
     assert panel.activity_label.isVisible() is False
-    panel.set_activity("Виконує: python gen.py", "#7C3AED")
+    panel.set_activity("Running: python gen.py", "#7C3AED")
     panel.flush_activity()
     assert panel.activity_label.text().endswith("python gen.py")
     panel.set_activity("", "")
@@ -71,13 +71,13 @@ def test_a_burst_of_entries_costs_one_document_write(
     monkeypatch.setattr(panel.view, "append_html", writes.append)
 
     for index in range(200):
-        panel.append_entry(entry(f"крок {index}"))
+        panel.append_entry(entry(f"step {index}"))
     assert writes == []
 
     panel.flush_log()
     assert len(writes) == 1
-    assert "крок 0" in writes[0]
-    assert "крок 199" in writes[0]
+    assert "step 0" in writes[0]
+    assert "step 199" in writes[0]
 
     panel.flush_log()
     assert len(writes) == 1
@@ -108,10 +108,10 @@ def test_entries_keep_their_order_inside_a_batch() -> None:
     application()
     panel = LogPanel()
     for index in range(5):
-        panel.append_entry(entry(f"крок {index}"))
+        panel.append_entry(entry(f"step {index}"))
     panel.flush_log()
     text = panel.view.toPlainText()
-    positions = [text.index(f"крок {index}") for index in range(5)]
+    positions = [text.index(f"step {index}") for index in range(5)]
     assert positions == sorted(positions)
     panel.deleteLater()
 
@@ -120,7 +120,7 @@ def test_repeated_previews_are_decoded_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     application()
-    picture = sample_image(tmp_path / "кадр.png")
+    picture = sample_image(tmp_path / "frame-Ω.png")
     decoded: list[str] = []
     original = log_panel_module.load_thumbnail
 
@@ -131,9 +131,9 @@ def test_repeated_previews_are_decoded_once(
     monkeypatch.setattr(log_panel_module, "load_thumbnail", counted)
     panel = LogPanel()
     for _ in range(10):
-        panel.append_entry(entry("кадр", image_paths=[str(picture)]))
+        panel.append_entry(entry("frame", image_paths=[str(picture)]))
     panel.flush_log()
-    panel.render_entries([entry("кадр", image_paths=[str(picture)])])
+    panel.render_entries([entry("frame", image_paths=[str(picture)])])
 
     assert decoded == [str(picture)]
     assert "<img" in panel.view.toHtml()
@@ -144,7 +144,7 @@ def test_a_rewritten_preview_is_decoded_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     application()
-    picture = sample_image(tmp_path / "кадр.png")
+    picture = sample_image(tmp_path / "frame-Ω.png")
     decoded: list[str] = []
     original = log_panel_module.load_thumbnail
 
@@ -154,7 +154,7 @@ def test_a_rewritten_preview_is_decoded_again(
 
     monkeypatch.setattr(log_panel_module, "load_thumbnail", counted)
     panel = LogPanel()
-    panel.append_entry(entry("кадр", image_paths=[str(picture)]))
+    panel.append_entry(entry("frame", image_paths=[str(picture)]))
     panel.flush_log()
 
     replacement = QImage(16, 16, QImage.Format.Format_RGB32)
@@ -162,7 +162,7 @@ def test_a_rewritten_preview_is_decoded_again(
     assert replacement.save(str(picture))
     os.utime(picture, (0, 0))
 
-    panel.append_entry(entry("кадр", image_paths=[str(picture)]))
+    panel.append_entry(entry("frame", image_paths=[str(picture)]))
     panel.flush_log()
 
     assert len(decoded) == 2
@@ -173,15 +173,15 @@ def test_the_document_stays_bounded_without_a_rebuild() -> None:
     application()
     panel = LogPanel()
     for index in range(20_000):
-        panel.append_entry(entry(f"крок {index}"))
+        panel.append_entry(entry(f"step {index}"))
     panel.flush_log()
     assert panel.view.document().blockCount() <= 10_000
-    assert "крок 19999" in panel.view.toPlainText()
+    assert "step 19999" in panel.view.toPlainText()
     panel.deleteLater()
 
 
 def scrolling_panel(height: int = 200) -> LogPanel:
-    """Панель із реальною висотою — без показу смуги прокрутки не існує."""
+    """Show a panel with real height so scroll bars are available."""
     panel = LogPanel()
     panel.resize(400, height)
     panel.show()
@@ -190,7 +190,7 @@ def scrolling_panel(height: int = 200) -> LogPanel:
 
 def fill(panel: LogPanel, count: int = 80) -> None:
     for index in range(count):
-        panel.append_entry(entry(f"крок {index}"))
+        panel.append_entry(entry(f"step {index}"))
     panel.flush_log()
 
 
@@ -207,7 +207,7 @@ def test_the_tail_stays_visible_when_the_activity_line_appears() -> None:
     application()
     panel = scrolling_panel()
     fill(panel)
-    panel.set_activity("Виконує: python gen.py", "#7C3AED")
+    panel.set_activity("Running: python gen.py", "#7C3AED")
     panel.flush_activity()
     application().processEvents()
     bar = panel.view.verticalScrollBar()
@@ -232,7 +232,7 @@ def test_reading_history_is_not_interrupted_by_new_entries() -> None:
     fill(panel)
     bar = panel.view.verticalScrollBar()
     bar.setValue(0)
-    panel.append_entry(entry("свіжий крок"))
+    panel.append_entry(entry("latest step"))
     panel.flush_log()
     assert bar.value() == 0
     panel.deleteLater()
@@ -245,7 +245,7 @@ def test_returning_to_the_bottom_re_enables_following() -> None:
     bar = panel.view.verticalScrollBar()
     bar.setValue(0)
     bar.setValue(bar.maximum())
-    panel.append_entry(entry("свіжий крок"))
+    panel.append_entry(entry("latest step"))
     panel.flush_log()
     assert bar.value() == bar.maximum()
     panel.deleteLater()
@@ -256,7 +256,7 @@ def test_clearing_drops_the_queued_batch(monkeypatch: pytest.MonkeyPatch) -> Non
     panel = LogPanel()
     writes: list[str] = []
     monkeypatch.setattr(panel.view, "append_html", writes.append)
-    panel.append_entry(entry("крок"))
+    panel.append_entry(entry("step"))
     panel.clear()
     panel.flush_log()
     assert writes == []

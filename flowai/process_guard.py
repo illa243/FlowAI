@@ -1,10 +1,10 @@
-"""Прив'язка дерева дочірніх процесів до життя самого FlowAI.
+"""Tie child process lifetime to the lifetime of FlowAI.
 
-Codex app-server лишає по одному ``node_repl.exe`` на кожен хід агента, а
-``Popen.terminate()`` у Windows убиває лише сам app-server — його нащадки
-переживають і зупинку клієнта, і аварійне вбивство FlowAI. Job-об'єкт із
-прапорцем ``KILL_ON_JOB_CLOSE`` знімає обидва випадки: дескриптор закриється
-або явно, або самою системою, коли процес FlowAI зникне.
+Codex app-server leaves one ``node_repl.exe`` per agent turn. On Windows,
+``Popen.terminate()`` only stops the app server. Its children
+can survive client shutdown or a FlowAI crash. A job object with
+the ``KILL_ON_JOB_CLOSE`` flag handles both cases. The handle closes
+explicitly or when Windows tears down the FlowAI process.
 """
 
 from __future__ import annotations
@@ -62,7 +62,7 @@ class _ExtendedLimits(ctypes.Structure):
 
 
 def _kernel32() -> Any:
-    """kernel32 з явними сигнатурами — інакше ctypes обріже 64-бітні дескриптори."""
+    """Use explicit kernel32 signatures so ctypes preserves 64-bit handles."""
     library = ctypes.WinDLL("kernel32", use_last_error=True)
     library.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
     library.CreateJobObjectW.restype = _HANDLE
@@ -83,7 +83,7 @@ def _kernel32() -> Any:
 
 
 class ProcessTreeGuard:
-    """Тримає job-об'єкт; ``close()`` знімає все дерево разом із нащадками."""
+    """Hold the job object. ``close()`` stops the entire process tree."""
 
     def __init__(self, job_handle: int = 0) -> None:
         self._job_handle = job_handle
@@ -99,12 +99,12 @@ class ProcessTreeGuard:
         try:
             _kernel32().CloseHandle(_HANDLE(handle))
         except Exception:
-            # Прибирання не має валити зупинку Flow.
-            LOGGER.exception("Не вдалося закрити job-об'єкт дерева процесів")
+            # Cleanup failures must not interrupt Flow shutdown.
+            LOGGER.exception("Could not close the job object for the process tree")
 
 
 def guard_process_tree(pid: int) -> ProcessTreeGuard:
-    """Забрати процес ``pid`` та його майбутніх нащадків у kill-on-close job."""
+    """Assign process ``pid`` and its future children to a kill-on-close job."""
     if sys.platform != "win32" or pid <= 0:
         return ProcessTreeGuard()
     try:
@@ -112,7 +112,7 @@ def guard_process_tree(pid: int) -> ProcessTreeGuard:
         job = kernel32.CreateJobObjectW(None, None)
         if not job:
             LOGGER.warning(
-                "CreateJobObject не вдався (код %s)", ctypes.get_last_error()
+                "CreateJobObject failed (code %s)", ctypes.get_last_error()
             )
             return ProcessTreeGuard()
         limits = _ExtendedLimits()
@@ -133,8 +133,8 @@ def guard_process_tree(pid: int) -> ProcessTreeGuard:
             kernel32.CloseHandle(_HANDLE(process))
         if not assigned:
             LOGGER.warning(
-                "Процес %s не вдалося прив'язати до job-об'єкта (код %s); "
-                "дочірні процеси доведеться прибирати вручну",
+                "Could not assign process %s to a job object (code %s). "
+                "Child processes must be cleaned up manually",
                 pid,
                 ctypes.get_last_error(),
             )
@@ -142,12 +142,12 @@ def guard_process_tree(pid: int) -> ProcessTreeGuard:
             return ProcessTreeGuard()
         return ProcessTreeGuard(int(job))
     except Exception:
-        # Захист не має заважати запуску агента.
-        LOGGER.exception("Не вдалося створити job-об'єкт для процесу %s", pid)
+        # The guard must not prevent the agent from starting.
+        LOGGER.exception("Could not create a job object for process %s", pid)
         return ProcessTreeGuard()
 
 
 def guard_subprocess_tree(process: Any) -> ProcessTreeGuard:
-    """Те саме, але приймає об'єкт із атрибутом ``pid`` (``Popen`` тощо)."""
+    """Accept an object with a ``pid`` attribute, such as ``Popen``."""
     pid = int(getattr(process, "pid", 0) or 0)
     return guard_process_tree(pid)

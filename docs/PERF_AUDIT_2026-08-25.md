@@ -1,159 +1,142 @@
-# FlowAI — контекст і швидкість: аудит і зроблені зміни
+# FlowAI context and performance audit
 
-Об'єкт: `!_projects/ai-flow-20260821-162833` («Погоджене послідовне вирізання всіх 23 логічних груп»)
-Дата: 2026-08-25. Стан: **519 passed**, `ruff check` — чисто.
+This audit covered `!_projects/ai-flow-20260821-162833`, the approved plan for sequential extraction of 23 logical groups.
+On August 25, 2026, **519 tests passed** and `ruff check` was clean.
 
-Документ описує причину падіння запуску, зроблені правки й межі, за якими проблема не може повторитися.
+The measurements, configuration and run status below refer to that investigation. They describe why the run failed, the changes made and the safeguards introduced.
 
----
+## 1. Incident
 
-## 1. Що сталося
-
-```
+```text
 22:10:41  ERROR flowai.engine  Node failed: node='QA' iteration=8
 openai_codex.errors.InvalidParamsError: JSON-RPC error -32602:
 Input exceeds the maximum length of 1048576 characters.
 ```
 
-FlowAI сформував для QA промпт на **3 378 767 символів**. Він складався з 15 KB корисного тексту і двох копій JSON-дампа `_file_ledger` — переліку 2 735 файлів із розміром, mtime і SHA-256.
+FlowAI sent QA a **3,378,767-character** prompt. It contained 15 KB of useful text and two copies of the `_file_ledger` JSON dump. The ledger listed 2,735 files with sizes, modification times and SHA-256 hashes.
 
-Дубль підтверджено підрахунком: рядок `"kind": "generated",` трапляється в промпті 2729 разів з відступом 26 і 2729 разів з відступом 28 — два примірники того самого масиву на різній глибині.
+Counting occurrences confirmed the duplication. The prompt contained 2,729 copies of `"kind": "generated",` at an indentation of 26 spaces and another 2,729 at 28 spaces. The same array appeared at two nesting levels.
 
-Причин було три, і всі системні:
-1. `_file_ledger` клався у `data` ноди, хоча **його ніхто не читає** — тільки тече в промпти, події та журнал;
-2. контекст ноди будувався як `{"inputs": inputs, **inputs}`, тож `{{work}}` і блок «# Вхідні дані» вставляли те саме двічі;
-3. підстановка значень не мала стелі взагалі.
+Three problems combined.
 
-Це був 8-й такий випадок: 6 у `flowai.log.1` з 24 серпня, 2 в поточному логу.
+1. Node `data` carried `_file_ledger` without a consumer. It propagated into prompts, events and the run log.
+2. The node context used `{"inputs": inputs, **inputs}`. Both `{{work}}` and the “Input data” section inserted the same content.
+3. Template substitutions had no size limit.
 
----
+This was the eighth occurrence. Six appeared in `flowai.log.1` from August 24 and two in the active log.
 
-## 2. Межі, за якими це не повториться
+## 2. Safeguards for all nodes and templates
 
-Не «полагоджено цей Flow», а закрито сам клас проблеми — для будь-якої ноди й будь-якого шаблону.
-
-| Межа | Де | Що робить |
+| Safeguard | Location | Effect |
 |---|---|---|
-| `PROMPT_VALUE_CHARACTER_LIMIT = 120_000` | `engine.py` | стеля на **одне** підставлене значення; жодна частина промпту не може з'їсти бюджет транспорту |
-| `stringify(value, limit=…)`, `render_template(…, value_limit=…)` | `templating.py` | стеля ставиться **лише** на межі складання промпту |
-| `_compact_review_inputs` для **всіх** агентних нод | `engine.py` | довгий перелік файлів згортається до кількості й зразка; раніше це діяло тільки для QA |
-| `_file_ledger` більше не в `data` | `engine.py` | повний журнал лишається у чекпоінті як аудит і не тече в промпти, події та журнал запуску |
-| `_record_file_ledger` заміщає, а не накопичує | `engine.py` | нода на тисячі файлів більше не роздуває чекпоінт із кожним проходом |
-| `context_budget_warning` + лічильники в `agent_prompt` | `engine.py` | розмір входу видно **до** відмови транспорту, а не після |
+| `PROMPT_VALUE_CHARACTER_LIMIT = 120_000` | `engine.py` | Caps a single substituted value so it cannot consume the entire transport budget. |
+| `stringify(value, limit=…)` and `render_template(…, value_limit=…)` | `templating.py` | Apply the limit only when assembling prompts. |
+| `_compact_review_inputs` for all agent nodes | `engine.py` | Reduce long file lists to a count and sample. Previously this applied only to QA. |
+| Remove `_file_ledger` from `data` | `engine.py` | Retain the full audit trail in the checkpoint and keep it out of prompts, events and run logs. |
+| Replace prior entries in `_record_file_ledger` | `engine.py` | Prevent checkpoint growth on repeated passes over thousands of files. |
+| `context_budget_warning` and counters in `agent_prompt` | `engine.py` | Expose input size before a transport failure. |
 
-Ключове рішення: стеля **не** стоїть усередині `stringify`. Через ту саму функцію йдуть edge-трансформи, які передають дані між нодами — обрізаний трансформ був би мовчазним псуванням даних, а не економією контексту. Дані течуть повними, стискається лише вигляд у промпті. На це є окремий тест.
+The limit is optional in `stringify`. Edge transforms use the same function to pass data between nodes. A universal limit would silently truncate those transfers. Prompt rendering uses the compact view while data transfers retain the complete value. A dedicated test covers this distinction.
 
-Тести: `tests/test_context_hygiene.py` — 12 тестів.
+The audit included 12 tests in `tests/test_context_hygiene.py`.
 
----
+## 3. Other defects addressed
 
-## 3. Інші виправлені дефекти
+### 3.1. Lost evidence on `data.response`
 
-### 3.1 Регрес `data.response` — тиха втрата доказів
+The engine attempted to parse every node response as JSON, including `output_format: text`. An embedded fragment such as `{"element_id": "E19"}` could replace the whole report. The `response` key disappeared and the `data.response` edge returned `None`. QA then issued a verdict despite an empty “What to review” section.
 
-Рушій розбирав відповідь як JSON для кожної ноди, зокрема з `output_format: text`. Фрагмент на кшталт `{"element_id": "E19"}` усередині звіту підміняв собою всю відповідь, ключ `response` зникав, ребро `data.response` віддавало `None` — і QA отримував **порожню** секцію «# Що перевірити», але вердикт усе одно виносив.
+Parsing now follows the same condition that requests JSON in the prompt. The affected Flow reported `QA expects json: True` and `Executor expects json: False`.
 
-Розбір тепер іде рівно за умовою, за якою промпт вимагає JSON. На живому Flow: `QA expects json: True`, `Executor expects json: False`.
+See `tests/test_agent_output_shape.py`.
 
-Тести: `tests/test_agent_output_shape.py`.
+### 3.2. Quadratic fallback in `extract_json`
 
-### 3.2 `extract_json` — квадратичний фолбек
+A single pass now balances brackets while respecting strings and escapes. The previous implementation tried every possible ending position.
 
-Перебір усіх кінцевих позицій замінено на один прохід із балансуванням дужок, який враховує рядки й екранування.
+| Input | Before | After |
+|---|---:|---:|
+| 200 KB with an unmatched opening bracket | 26.1 s | **0.06 s** |
 
-| Вхід | Було | Стало |
-|---|---|---|
-| 200 KB із незакритою дужкою | **26.1 с** | **0.06 с** |
+The 10 tests in `tests/test_json_extraction.py` included nine cases with no previous coverage.
 
-Тести: `tests/test_json_extraction.py` — 10, з них 9 закріплюють поведінку, не покриту раніше взагалі.
+### 3.3. File watcher overhead in the UI
 
-### 3.3 Файловий сторож — головне джерело гальм інтерфейсу
+The main Qt thread scanned the directory tree twice every 900 ms, made a redundant `stat` call for each file and included `.uv-cache`.
 
-Було: два повні обходи дерева на сканування, зайвий `stat` на кожен файл, `.uv-cache` не в ігнор-списку, інтервал 900 мс — у головному потоці Qt.
+| Measurement | Before | After |
+|---|---:|---:|
+| Time per scan | 422 ms | **31 ms** |
+| Share of one CPU core | 47% | **1.5%** |
 
-| | Було | Стало |
-|---|---|---|
-| Одне сканування | 422 мс | **31 мс** |
-| Частка ядра | **47 %** | **1.5 %** |
+At 19:57 the watchdog recorded `[FlowAI-UI-Watchdog] Qt event loop did not respond for 1230.4 seconds`. The process accumulated 7,242 CPU seconds during the active run (74% of a core) and just **9 seconds** in the 35 minutes of idle time after the crash. These observations were consistent with the scanning overhead.
 
-Що це пояснює: `[FlowAI-UI-Watchdog] Qt event loop did not respond for 1230.4 seconds` о 19:57. І прямий доказ прив'язки — процес набрав 7 242 с CPU за час активного запуску (74 % ядра) і **9 секунд** за 35 хвилин простою після падіння.
+`tests/test_file_watch_cost.py` counts directory traversals directly (8 → 4).
 
-Тести: `tests/test_file_watch_cost.py`, зокрема прямий підрахунок обходів (8 → 4).
+### 3.4. Agent environments in the artifact list
 
-### 3.4 Оточення агента більше не вважається артефактом
+`snapshot_workspace` previously lacked an ignore list. It treated `tools/.venv` and `tools/.uv-cache` as project material. Their files entered `_generated_files` and normal `uv pip` activity in a read-only node appeared to violate the sandbox. Filtering the snapshot reduced the count from **4,437 to 1,812 files**.
 
-`snapshot_workspace` не мав ігнор-списку, тому `tools/.venv` і `tools/.uv-cache` рахувалися матеріалом проєкту: потрапляли в `_generated_files`, а звичайний `uv pip` у read-only ноді виглядав як порушення пісочниці. Файлів у знімку: **4 437 → 1 812**.
+### 3.5. Content-based `packet_hash`
 
-### 3.5 `packet_hash` не залежить від метаданих
+The hash excludes `mtime_ns` and `attempt_id` because they describe metadata. Byte-identical results can now reuse deterministic QA cache entries. A separate test verifies that changing the bytes changes the hash.
 
-`mtime_ns` і `attempt_id` прибрано з матеріалу хеша — вони не описують вміст. Байт-ідентичний результат тепер дає той самий хеш, і детермінований QA-кеш може влучити. Зворотний бік перевірено окремим тестом: змінені байти хеш **міняють**.
+See `tests/test_workspace_scan_cost.py`.
 
-Тести: `tests/test_workspace_scan_cost.py`.
+## 4. Configuration of the affected Flow
 
----
+The backup was `ai-flow-20260821-162833.flowai.backup-20260825-232225.json`.
 
-## 4. Конфігурація Flow
-
-Бекап: `ai-flow-20260821-162833.flowai.backup-20260825-232225.json`.
-
-| Нода | Параметр | Було | Стало | Навіщо |
+| Node | Setting | Before | After | Reason |
 |---|---|---|---|---|
-| Executor | `context_soft_limit` | 80 000 | **180 000** | при фактичних 192 027 токенах тред скидався після **кожного** проходу — звідси 430 повторних читань тих самих `SKILL.md` і 60 запусків `uv pip` |
-| QA | `reasoning_effort` | `xhigh` | `high` | QA звіряє файли й хеші |
-| QA | `skills` / `instruction_files` | 0 / 2 | **2 / 0** | рушій вклеював 12.4 KB тексту в кожен хід, хоча інструкція QA каже цих файлів не відкривати |
-| Prompt | `skills` / `instruction_files` | 0 / 3 | **3 / 0** | те саме: 31.9 KB тексту в кожен хід |
-| Audit | `skills` / `instruction_files` | 0 / 2 | **2 / 0** | те саме: 12.4 KB |
-| Prompt, Audit | `attachments` | `final.png` 19.5 MB | **порожньо** | Prompt переписує текст, Audit читає протокол — жоден не дивиться пікселі |
+| Executor | `context_soft_limit` | 80,000 | **180,000** | With a measured 192,027 tokens, the thread reset after every pass. The logs showed 430 repeated reads of the same `SKILL.md` files and 60 `uv pip` invocations. |
+| QA | `reasoning_effort` | `xhigh` | `high` | QA compares files and hashes. |
+| QA | `skills` / `instruction_files` | 0 / 2 | **2 / 0** | The engine inserted 12.4 KB each turn despite QA instructions to leave these files unopened. |
+| Prompt | `skills` / `instruction_files` | 0 / 3 | **3 / 0** | Avoided 31.9 KB of repeated instructions per turn. |
+| Audit | `skills` / `instruction_files` | 0 / 2 | **2 / 0** | Avoided 12.4 KB per turn. |
+| Prompt, Audit | `attachments` | `final.png` (19.5 MB) | **None** | Prompt rewrites text and Audit reads the protocol. Neither inspects pixels. |
 
-Ефективна вага постійних інструкцій на хід:
+The audit recorded the following standing instruction sizes per turn.
 
+```text
+Prompt     31,920 B  →  1,350 characters
+QA        ~20,000    →  4,514
+Audit      12,404    →    874
+Executor    4,618    →  4,618   (skills were already pinned)
 ```
-Prompt     31 920 B  →  1 350 симв.
-QA         ~20 000   →  4 514
-Audit      12 404    →    874
-Executor    4 618    →  4 618   (скіли вже були закріплені)
-```
 
-`final.png` свідомо лишено для **Executor і QA** — вони роблять візуальну перевірку, і зменшена копія погіршила б їхню здатність бачити дефекти. Це компроміс якості, а не швидкості, тому рішення за вами.
+Executor and QA retained the full-resolution `final.png` for visual review. Reducing it could make defects harder to see.
 
----
+## 5. Investigated alternatives
 
-## 5. Що я перевірив, але робити не став
+**Snapshot hashing.** The initial estimate was 8.3 s → about 0.5 s. Measurements were **8.28 s → 7.48 s**. The 2,625 excluded files totaled 344 MB, while 1.3 GB of PNGs in `artifacts/` dominated the cost. Caching hashes could obscure the mutations this audit is designed to detect. The investigation left the check in place. Other options considered were setting `read_only_audit: false` for QA or moving accepted positions out of `artifacts/`.
 
-**Хешування знімка.** Прогнозував «8.3 с → ~0.5 с», заміряно **8.28 → 7.48 с**: виключені 2 625 файлів численні, але дрібні (344 MB), а час визначають 1.3 GB PNG в `artifacts/`. Послаблювати перевірку кешуванням хешів не став — вона існує рівно для випадку, який кеш і замаскував би. Важелі: `read_only_audit: false` для QA, або винести вже прийняті позиції з `artifacts/`.
+**226 MB run log.** An earlier diagnosis incorrectly attributed parsing to opening a project. The Recover progress action reads the newest logs first and stops at the first candidate. Recovery of a failed node depends on an event array, so the log format stayed unchanged.
 
-**Журнал запуску 226 MB.** Я помилково писав, що він парситься при відкритті проєкту. Насправді це дія «Відновити прогрес», найновішими першими, зі зупинкою на першому кандидаті. Переписувати його на JSONL не став: логіка відновлення failed-ноди потребує саме масиву подій.
+**Compaction within a turn.** One node invocation corresponds to one Codex turn. The SDK handled all 316 steps within that turn and emitted 30 `contextCompaction` events. FlowAI cannot control compaction within that turn. The `context_soft_limit` setting determines whether the next pass reuses the thread. Section 4 describes the configuration change.
 
-**Компакція «під час ходу».** Теж помилка з мого боку: один запуск ноди — це рівно **один** turn Codex, усі 316 кроків живуть усередині нього, контекст там веде SDK (звідси 30 подій `contextCompaction`). Важеля всередині ходу рушій не має. Те, чим `context_soft_limit` справді керує, — чи наступний прохід перевикористає тред; це виправлено конфігом (розділ 4).
+## 6. Remaining Executor time
 
----
+The investigated Executor run lasted approximately 45 minutes, from 21:25:32 to 22:10:15. The audit recorded 2,684 seconds across **316 steps averaging about 8.5 seconds each**. FlowAI code accounted for about 8 seconds. The model ran at `xhigh`.
 
-## 6. Чого правки не змінюють
+Thread reuse may prevent some of the 430 repeated reads and 60 `uv pip` calls. The audit did not yet have a follow-up measurement of that effect.
 
-**Самі 45 хвилин Executor.** Розбір ноди 21:25:32 → 22:10:15 = 2 684 с: **316 кроків × ~8.5 с**, і лише ~8 с з них — код FlowAI. Це модель на `xhigh`, а не рушій.
+## 7. Run status at the time of the audit
 
-Зміни впливають на це опосередковано: тред тепер переживає прохід, тож частина з 430 повторних читань і 60 запусків `uv pip` має зникнути. Скільки саме — покаже наступний прогін; обіцяти цифру наперед не буду.
+The latest QA pass (`qa_run_id … :9`) completed normally.
 
----
-
-## 7. Поточний стан запуску
-
-Останній прогін QA (`qa_run_id … :9`) завершився штатно:
-
-```
+```text
 verdict = False, score = 68 / 80, issues = 3, must_fix = 3
 ```
 
-Flow стоїть на Result у стані `attention` і чекає вашого рішення. Падіння `-32602` не повторилося.
+The Flow was waiting at Result in `attention` for a user decision. Error `-32602` did not recur.
 
-Зауваження: чекпоінт (`runs/20260825-104146-478698/flowai-checkpoint.json`, 9 MB) ще несе спадок старого коду — `outputs` із `_file_ledger` і `file_ledgers` на 2 820 записів. Вони зникнуть самі, щойно Executor відпрацює наступний прохід уже на новому коді.
+The 9 MB checkpoint at `runs/20260825-104146-478698/flowai-checkpoint.json` still contained legacy `outputs` with `_file_ledger` and 2,820 entries in `file_ledgers`. The next Executor pass on the updated code was expected to replace that state.
 
----
+## Appendix. Verification methods
 
-## Додаток: як усе перевірялося
-
-- Тайминги нод — `flowai.log`, події `node_started` / `agent_prompt` / `node_finished`.
-- Кроки агента — 957 подій рушія у вікні 21:25:30–22:10:20, з них 316 `agent_step`.
-- Склад промптів — потокове розбирання `runs/20260825-104146-478698/flowai-run.json` (216 MB) і чекпоінта.
-- Швидкодія — прямі заміри на цій машині до і після кожної правки.
-- Кожна правка зроблена через падаючий тест: спочатку RED із зафіксованою причиною, потім мінімальний код, потім повний прогін.
+- Measured node durations from `flowai.log` using `node_started`, `agent_prompt` and `node_finished`.
+- Examined 957 engine events between 21:25:30 and 22:10:20, including 316 `agent_step` events.
+- Streamed `runs/20260825-104146-478698/flowai-run.json` (216 MB) and the checkpoint to inspect prompt contents.
+- Timed each operation on the same machine before and after the change.
+- Reproduced each defect with a failing test, applied a focused fix and ran the entire suite.

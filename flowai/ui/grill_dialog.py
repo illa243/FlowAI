@@ -164,7 +164,7 @@ class GrillDialog(AnimatedDialog):
         self._started = False
 
         if self.review_feedback:
-            self.setWindowTitle("Обговорити правки — GrillMe")
+            self.setWindowTitle("Discuss revisions with GrillMe")
         else:
             self.setWindowTitle(
                 "Regenerate Prompt — GrillMe" if calibration is not None else "GrillMe"
@@ -182,11 +182,11 @@ class GrillDialog(AnimatedDialog):
         self.waiting_page = QWidget()
         layout = QVBoxLayout(self.waiting_page)
         layout.addStretch()
-        heading = QLabel("Агент формулює питання…")
+        heading = QLabel("The agent is preparing a question…")
         heading.setObjectName("sectionTitle")
         heading.setAlignment(heading.alignment() | heading.alignment().AlignHCenter)
         layout.addWidget(heading)
-        note = QLabel("GrillMe шукає неоднозначності й пропущені рішення")
+        note = QLabel("GrillMe is checking for ambiguities and missing decisions")
         note.setObjectName("mutedLabel")
         note.setAlignment(note.alignment() | note.alignment().AlignHCenter)
         layout.addWidget(note)
@@ -196,7 +196,7 @@ class GrillDialog(AnimatedDialog):
     def _build_question_page(self) -> None:
         self.question_page = QWidget()
         layout = QVBoxLayout(self.question_page)
-        self.counter = QLabel("Питання 1")
+        self.counter = QLabel("Question 1")
         self.counter.setObjectName("mutedLabel")
         layout.addWidget(self.counter)
         self.rationale = QLabel("")
@@ -217,8 +217,8 @@ class GrillDialog(AnimatedDialog):
         custom_layout = QHBoxLayout(self.custom_widget)
         custom_layout.setContentsMargins(0, 0, 0, 0)
         self.custom_answer = QLineEdit()
-        self.custom_answer.setPlaceholderText("Ваша відповідь")
-        send = AnimatedButton("Відповісти", "primary")
+        self.custom_answer.setPlaceholderText("Your answer")
+        send = AnimatedButton("Answer", "primary")
         send.clicked.connect(self._submit_custom)
         self.custom_answer.returnPressed.connect(self._submit_custom)
         custom_layout.addWidget(self.custom_answer, 1)
@@ -228,8 +228,8 @@ class GrillDialog(AnimatedDialog):
         layout.addStretch()
 
         controls = QHBoxLayout()
-        finish = AnimatedButton("Досить — збирай промпт", "secondary")
-        cancel = AnimatedButton("Скасувати", "ghost")
+        finish = AnimatedButton("Finish and build prompt", "secondary")
+        cancel = AnimatedButton("Cancel", "ghost")
         finish.clicked.connect(self._finish_early)
         cancel.clicked.connect(self.reject)
         controls.addWidget(finish)
@@ -241,7 +241,7 @@ class GrillDialog(AnimatedDialog):
     def _build_ready_page(self) -> None:
         self.ready_page = QWidget()
         layout = QVBoxLayout(self.ready_page)
-        heading = QLabel("Все готово")
+        heading = QLabel("Ready")
         heading.setObjectName("sectionTitle")
         layout.addWidget(heading)
         self.summary = QLabel("")
@@ -254,9 +254,9 @@ class GrillDialog(AnimatedDialog):
         self.diff_scroll.setWidget(self.diff_widget)
         layout.addWidget(self.diff_scroll, 1)
         controls = QHBoxLayout()
-        self.run_button = AnimatedButton("Запустити", "primary", "play")
+        self.run_button = AnimatedButton("Run", "primary", "play")
         self.edit_button = AnimatedButton("Edit", "secondary")
-        cancel = AnimatedButton("Скасувати", "ghost")
+        cancel = AnimatedButton("Cancel", "ghost")
         self.run_button.clicked.connect(lambda: self._decide("run"))
         self.edit_button.clicked.connect(lambda: self._decide("edit"))
         cancel.clicked.connect(self.reject)
@@ -278,7 +278,7 @@ class GrillDialog(AnimatedDialog):
     def show_question(self, question: GrillQuestion) -> None:
         self._question_count += 1
         self._current_question = question
-        self.counter.setText(f"Питання {self._question_count}")
+        self.counter.setText(f"Question {self._question_count}")
         self.rationale.setText(question.rationale)
         self.rationale.setVisible(bool(question.rationale))
         self.question_text.setText(question.text)
@@ -337,18 +337,18 @@ class GrillDialog(AnimatedDialog):
 
     def show_outcome(self, outcome: GrillOutcome) -> None:
         self.outcome = outcome
-        self.summary.setText(outcome.summary or "Домовленості зібрано.")
+        self.summary.setText(outcome.summary or "Decisions collected.")
         self._clear_layout(self.diff_layout)
         if self.review_feedback:
-            title = QLabel("Підсумкові правки для виконавчої ноди")
+            title = QLabel("Final revisions for the executing node")
             title.setObjectName("sectionTitle")
             self.diff_layout.addWidget(title)
             self.feedback_editor = QPlainTextEdit(outcome.feedback)
             self.feedback_editor.setPlaceholderText(
-                "Остаточні правки, які отримає нода"
+                "Final revision instructions for the node"
             )
             self.diff_layout.addWidget(self.feedback_editor, 1)
-            self.run_button.setText("Відправити правки")
+            self.run_button.setText("Send revisions")
             self.edit_button.hide()
             self.pages.setCurrentWidget(self.ready_page)
             self._stop_thread()
@@ -358,11 +358,11 @@ class GrillDialog(AnimatedDialog):
         if outcome.rewritten_entry:
             changes["entry"] = outcome.rewritten_entry
         if not changes:
-            empty = QLabel("Промпти не потребують змін.")
+            empty = QLabel("No prompt changes needed.")
             empty.setObjectName("mutedLabel")
             self.diff_layout.addWidget(empty)
         for task_id, new_prompt in changes.items():
-            title = QLabel("Entry" if task_id == "entry" else f"Завдання {task_id}")
+            title = QLabel("Entry" if task_id == "entry" else f"Task {task_id}")
             title.setObjectName("sectionTitle")
             self.diff_layout.addWidget(title)
             row = QHBoxLayout()
@@ -370,8 +370,8 @@ class GrillDialog(AnimatedDialog):
             after = QPlainTextEdit(new_prompt)
             before.setReadOnly(True)
             after.setReadOnly(True)
-            before.setPlaceholderText("Було")
-            after.setPlaceholderText("Стало")
+            before.setPlaceholderText("Before")
+            after.setPlaceholderText("After")
             before.setMinimumHeight(110)
             after.setMinimumHeight(110)
             row.addWidget(before)
@@ -437,7 +437,7 @@ class GrillDialog(AnimatedDialog):
     @Slot(str)
     def _worker_failed(self, message: str) -> None:
         self._stop_thread()
-        QMessageBox.critical(self, "GrillMe не завершився", message)
+        QMessageBox.critical(self, "GrillMe did not finish", message)
         self.reject()
 
     def reject(self) -> None:

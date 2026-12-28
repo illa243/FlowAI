@@ -33,12 +33,12 @@ def test_result_description_includes_exhausted_port() -> None:
 
 def test_draft_store_builds_valid_flow(tmp_path: Path) -> None:
     store = DraftStore()
-    draft_id = store.create("Тестовий Flow")
+    draft_id = store.create("Test Flow")
     manager = store.add_node(draft_id, "tasks_manager")
     executor = store.add_node(draft_id, "executor")
     reviewer = store.add_node(draft_id, "task_reviewer")
     result = store.add_node(draft_id, "result")
-    store.set_tasks(draft_id, manager, ["Перше завдання", "Друге завдання"])
+    store.set_tasks(draft_id, manager, ["First task", "Second task"])
     store.connect(draft_id, manager, executor, "next")
     store.connect(draft_id, executor, reviewer)
     store.connect(draft_id, reviewer, result)
@@ -47,7 +47,7 @@ def test_draft_store_builds_valid_flow(tmp_path: Path) -> None:
     store.auto_layout(draft_id)
 
     assert store.validate(draft_id) == []
-    target = tmp_path / "новий.flowai.json"
+    target = tmp_path / "new-Ω.flowai.json"
     store.save(draft_id, str(target))
     saved = load_workflow(target)
     assert len(saved.nodes) == 4
@@ -59,10 +59,10 @@ def test_node_guide_is_always_available() -> None:
     assert "node-guide" in names
     text = read_guide("node-guide")
     assert "Tasks Manager" in text
-    assert "QA — обов’язковий шлюз, а не паралельна гілка" in text
+    assert "QA is a required gate" in text
     assert "Generator → Result" in text
-    assert "Геометрія зв'язків і перетини ліній" in text
-    assert "перетиналися багато разів" in text
+    assert "Edge geometry and line crossings" in text
+    assert "cross repeatedly" in text
     assert "set_edge_control_points" in text
 
 

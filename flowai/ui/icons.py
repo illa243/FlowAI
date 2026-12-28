@@ -14,7 +14,7 @@ ICONS_DIR = Path(__file__).parent / "assets" / "icons"
 
 @lru_cache(maxsize=256)
 def icon(name: str, color: str | None = None, size: int = 18) -> QIcon:
-    """SVG-іконка, підфарбована кольором теми."""
+    """An SVG icon tinted with the theme color."""
     path = ICONS_DIR / f"{name}.svg"
     if not path.is_file():
         return QIcon()

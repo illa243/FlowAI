@@ -27,7 +27,7 @@ MAX_VISIBLE_ROWS = 18
 
 @dataclass(slots=True)
 class DiffRow:
-    """Один рядок split-diff: що було ліворуч і що стало праворуч."""
+    """One split diff row with the original on the left and the revision on the right."""
 
     kind: str
     left: str = ""
@@ -37,7 +37,7 @@ class DiffRow:
 
 
 def build_rows(before: str, after: str) -> list[DiffRow]:
-    """Порівняти два тексти по рядках, як у SVN або GitHub."""
+    """Compare texts line by line as in SVN or GitHub."""
     left_lines = before.splitlines() or [""]
     right_lines = after.splitlines() or [""]
     matcher = SequenceMatcher(None, left_lines, right_lines, autojunk=False)
@@ -79,7 +79,7 @@ def build_rows(before: str, after: str) -> list[DiffRow]:
 
 
 class DiffView(QWidget):
-    """Одна правка з оригіналом, зміною та галочкою застосування."""
+    """An edit with original text, replacement text and an apply checkbox."""
 
     toggled = Signal(bool)
 
@@ -91,7 +91,7 @@ class DiffView(QWidget):
         layout.setContentsMargins(0, 0, 0, 12)
         layout.setSpacing(4)
 
-        self.checkbox = QCheckBox(edit.label or "Правка")
+        self.checkbox = QCheckBox(edit.label or "Edit")
         self.checkbox.setChecked(edit.accepted)
         self.checkbox.toggled.connect(self._toggled)
         layout.addWidget(self.checkbox)
@@ -112,7 +112,7 @@ class DiffView(QWidget):
         self.rows = build_rows(edit.before, edit.after)
         self.table = QTableWidget(len(self.rows), 4)
         self.table.setObjectName("diffTable")
-        self.table.setHorizontalHeaderLabels(["", "Було", "", "Стало"])
+        self.table.setHorizontalHeaderLabels(["", "Before", "", "After"])
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)

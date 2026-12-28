@@ -4,22 +4,22 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-if TYPE_CHECKING:  # pragma: no cover - лише для типів
+if TYPE_CHECKING:  # pragma: no cover - for type hints only
     from .models import FlowNode, Workflow
 
 PROTOCOL_NAME = "work-review.md"
 REPORT_NAME = "work-review-report.md"
 
-# Скільки символів тексту зберігати в одному записі протоколу.
+# Maximum text length for a single activity log entry.
 TEXT_LIMIT = 6000
 
 
 def _fence(text: str, language: str = "text") -> str:
     body = text.strip()
     if not body:
-        return "_(порожньо)_"
+        return "_(empty)_"
     if len(body) > TEXT_LIMIT:
-        body = body[:TEXT_LIMIT] + "\n… (обрізано)"
+        body = body[:TEXT_LIMIT] + "\n… (truncated)"
     fence = "```"
     while fence in body:
         fence += "`"
@@ -27,11 +27,11 @@ def _fence(text: str, language: str = "text") -> str:
 
 
 class WorkReviewProtocol:
-    """Протокол роботи блоків Flow, який веде сам рушій.
+    """Activity log for Flow nodes maintained by the engine.
 
-    Файл створюється до першої ноди, доповнюється після кожного проходу і
-    в кінці віддається блоку Work Reviewer на аналіз. Агентів ні про що не
-    просимо — усі дані рушій має сам.
+    Create the file before the first node starts. Append after each pass,
+    then pass the file to Work Reviewer for analysis. The engine already
+    has all this data and does not need to request it from agents.
     """
 
     def __init__(self, path: Path, workflow_name: str) -> None:
@@ -47,7 +47,7 @@ class WorkReviewProtocol:
 
     @classmethod
     def monitored_ids(cls, workflow: Workflow, reviewer: FlowNode) -> list[str]:
-        """Які блоки веде протокол: за замовчуванням усі, крім наглядача."""
+        """Nodes covered by the log. By default, include all except the reviewer itself."""
         candidates = [node.id for node in workflow.nodes if node.id != reviewer.id]
         if bool(reviewer.config.get("monitor_all", True)):
             return candidates
@@ -72,7 +72,7 @@ class WorkReviewProtocol:
             if node is None:
                 continue
             self._headers[node_id] = (
-                f"{node.short_id} · {NODE_LABELS[node.kind]} «{node.title}»"
+                f"{node.short_id} · {NODE_LABELS[node.kind]} “{node.title}”"
             )
             self._sections[node_id] = list((records or {}).get(node_id, []))
         self._write()
@@ -98,43 +98,43 @@ class WorkReviewProtocol:
         if node.id not in self._sections:
             return
 
-        lines = [f"### Прохід {iteration} · {result_status} · {duration_seconds} с"]
+        lines = [f"### Pass {iteration} · {result_status} · {duration_seconds} s"]
         if node.is_agent:
             lines.append(
-                f"- Модель: `{node.config.get('model', '')}` · "
-                f"міркування: `{node.config.get('reasoning_effort', '')}` · "
-                f"доступ: `{node.config.get('sandbox', '')}`"
+                f"- Model: `{node.config.get('model', '')}` · "
+                f"reasoning: `{node.config.get('reasoning_effort', '')}` · "
+                f"access: `{node.config.get('sandbox', '')}`"
             )
         if thread_id:
-            state = "продовжено" if resumed else "новий"
-            lines.append(f"- Codex-тред: `{thread_id}` ({state})")
+            state = "resumed" if resumed else "new"
+            lines.append(f"- Codex thread: `{thread_id}` ({state})")
         if attachments:
             lines.append(
-                "- Вкладення: " + ", ".join(f"`{item}`" for item in attachments)
+                "- Attachments: " + ", ".join(f"`{item}`" for item in attachments)
             )
         for key, value in (extra or {}).items():
             lines.append(f"- {key}: {value}")
 
         if prompt:
-            lines.append("\n**Промпт**\n" + _fence(prompt))
+            lines.append("\n**Prompt**\n" + _fence(prompt))
         if instructions:
-            lines.append("\n**Постійні інструкції**\n" + _fence(instructions))
+            lines.append("\n**Persistent instructions**\n" + _fence(instructions))
         if steps:
-            lines.append("\n**Кроки агента**")
+            lines.append("\n**Agent steps**")
             for index, step in enumerate(steps, start=1):
                 lines.append(
                     f"{index}. `{step.get('kind', '?')}` — {step.get('summary', '')}"
                 )
         if text:
-            lines.append("\n**Результат**\n" + _fence(text))
+            lines.append("\n**Result**\n" + _fence(text))
         if error:
-            lines.append("\n**Помилка**\n" + _fence(error))
+            lines.append("\n**Error**\n" + _fence(error))
 
         self._sections[node.id].append("\n".join(lines))
         self._write()
 
     def snapshot(self) -> dict[str, list[str]]:
-        """Записи протоколу для збереження в чекпоінті запуску."""
+        """Activity log entries to save in the run checkpoint."""
         return {node_id: list(items) for node_id, items in self._sections.items()}
 
     def finish(self, status: str, failed_tasks: list[str] | None = None) -> Path:
@@ -147,24 +147,24 @@ class WorkReviewProtocol:
     def _write(self) -> None:
         stamp = self.started_at.strftime("%Y-%m-%d %H:%M:%S")
         head = [
-            f"# Протокол роботи Flow «{self.workflow_name}»",
+            f"# Flow activity log “{self.workflow_name}”",
             "",
-            f"- Запуск: {stamp}",
-            f"- Статус: {self.status}",
+            f"- Run: {stamp}",
+            f"- Status: {self.status}",
         ]
         if self.finished_at is not None:
             head.append(
-                f"- Завершено: {self.finished_at.strftime('%Y-%m-%d %H:%M:%S')}"
+                f"- Finished: {self.finished_at.strftime('%Y-%m-%d %H:%M:%S')}"
             )
         head.extend(
             [
                 "",
-                "Кожен блок Flow має власну секцію нижче, названу його коротким id.",
-                "Записи додає рушій FlowAI автоматично після кожного проходу блоку:",
-                "промпт, постійні інструкції, шляхи вкладень, реальні кроки агента",
-                "та отриманий результат.",
+                "Each Flow node has a section below named after its short ID.",
+                "FlowAI records the following automatically after each pass through a node:",
+                "prompt, persistent instructions, attachment paths, actual agent steps",
+                "and the result.",
                 "",
-                "## Спостережувані блоки",
+                "## Monitored nodes",
                 "",
             ]
         )
@@ -182,7 +182,7 @@ class WorkReviewProtocol:
             body.append("")
             records = self._sections.get(node_id) or []
             if not records:
-                body.append("_Блок не виконувався._")
+                body.append("_This node did not run._")
                 body.append("")
                 continue
             for record in records:
@@ -190,9 +190,9 @@ class WorkReviewProtocol:
                 body.append("")
 
         if self.failed_tasks:
-            body.extend(["## Провалені завдання", ""])
+            body.extend(["## Failed tasks", ""])
             body.extend(
-                f"- {title} — вичерпано ліміт спроб"
+                f"- {title} — attempt limit reached"
                 for title in self.failed_tasks
             )
             body.append("")

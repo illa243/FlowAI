@@ -56,12 +56,12 @@ class LoginWorker(QObject):
                     user = read_codex_user_from_client(codex, refresh_token=True)
                     if user is None:
                         self.failed.emit(
-                            "Вхід завершено, але профіль ChatGPT не знайдено"
+                            "Sign-in completed, but the ChatGPT profile was not found"
                         )
                     else:
                         self.completed.emit(user)
                 else:
-                    self.failed.emit(result.error or "Не вдалося увійти в ChatGPT")
+                    self.failed.emit(result.error or "Could not sign in to ChatGPT")
         except Exception as exc:  # noqa: BLE001 - SDK/process boundary
             if self._cancel_requested.is_set():
                 self.cancelled.emit()
@@ -92,7 +92,7 @@ class ChatGPTLoginDialog(AnimatedDialog):
         self._thread: QThread | None = None
         self._worker: LoginWorker | None = None
 
-        self.setWindowTitle("Вхід у ChatGPT")
+        self.setWindowTitle("Sign in to ChatGPT")
         self.setModal(True)
         self.setFixedSize(430, 210)
         self.setWindowFlags(
@@ -101,12 +101,12 @@ class ChatGPTLoginDialog(AnimatedDialog):
             | Qt.WindowType.WindowTitleHint
         )
 
-        title = QLabel("Очікуємо на вхід у ChatGPT")
+        title = QLabel("Waiting for ChatGPT sign-in")
         title.setObjectName("sectionTitle")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.status_label = QLabel(
-            "Завершіть авторизацію у вікні браузера.\n"
-            "FlowAI автоматично продовжить після успішного входу."
+            "Finish signing in through your browser.\n"
+            "FlowAI will continue automatically once you sign in."
         )
         self.status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.status_label.setWordWrap(True)
@@ -116,7 +116,7 @@ class ChatGPTLoginDialog(AnimatedDialog):
         progress.setTextVisible(False)
         progress.setFixedHeight(6)
 
-        self.cancel_button = QPushButton("СКАСУВАТИ")
+        self.cancel_button = QPushButton("CANCEL")
         self.cancel_button.setObjectName("dangerButton")
         self.cancel_button.clicked.connect(self.cancel_login)
 
@@ -158,7 +158,7 @@ class ChatGPTLoginDialog(AnimatedDialog):
             return
         if not QDesktopServices.openUrl(QUrl(url)):
             self.status_label.setText(
-                "Не вдалося відкрити браузер автоматично. Спробуйте ще раз."
+                "Could not open the browser automatically. Please try again."
             )
 
     @Slot(object)
@@ -166,7 +166,7 @@ class ChatGPTLoginDialog(AnimatedDialog):
         if isinstance(user, CodexUser):
             self.user = user
             self._result_state = "success"
-            self.status_label.setText("Вхід успішний")
+            self.status_label.setText("Signed in")
 
     @Slot()
     def _on_cancelled(self) -> None:
@@ -193,7 +193,7 @@ class ChatGPTLoginDialog(AnimatedDialog):
     def cancel_login(self) -> None:
         if self._result_state != "pending":
             return
-        self.status_label.setText("Скасовуємо вхід…")
+        self.status_label.setText("Canceling sign-in…")
         self.cancel_button.setEnabled(False)
         worker = self._worker
         if worker is not None:

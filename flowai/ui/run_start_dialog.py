@@ -13,24 +13,24 @@ class RunStartDialog(AnimatedDialog):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.choice = ""
-        self.setWindowTitle("Як запустити Flow?")
+        self.setWindowTitle("Start Flow?")
         self.setMinimumWidth(560)
         layout = QVBoxLayout(self)
-        heading = QLabel("Запустити зараз чи спершу уточнити завдання?")
+        heading = QLabel("Run now or clarify the tasks first?")
         heading.setObjectName("sectionTitle")
         heading.setWordWrap(True)
         layout.addWidget(heading)
         explanation = QLabel(
-            "GrillMe ставить по одному конкретному питанню, а наприкінці "
-            "показує, як зміняться промпти завдань."
+            "GrillMe asks one specific question at a time, then "
+            "shows how the task prompts will change."
         )
         explanation.setObjectName("mutedLabel")
         explanation.setWordWrap(True)
         layout.addWidget(explanation)
 
-        run = AnimatedButton("Запустити зараз", "success", "play")
+        run = AnimatedButton("Run now", "success", "play")
         grill = AnimatedButton(
-            "GrillMe — уточнити перед запуском", "primary", "sparkles"
+            "Clarify with GrillMe", "primary", "sparkles"
         )
         run.setMinimumHeight(52)
         grill.setMinimumHeight(52)
@@ -39,9 +39,9 @@ class RunStartDialog(AnimatedDialog):
         layout.addWidget(run)
         layout.addWidget(grill)
 
-        self.skip = QCheckBox("Більше не питати, завжди запускати одразу")
+        self.skip = QCheckBox("Always run immediately without asking")
         layout.addWidget(self.skip)
-        cancel = AnimatedButton("Скасувати", "ghost")
+        cancel = AnimatedButton("Cancel", "ghost")
         cancel.clicked.connect(self.reject)
         layout.addWidget(cancel)
 

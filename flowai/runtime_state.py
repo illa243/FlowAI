@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import struct
 import threading
 import time
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
@@ -15,10 +16,10 @@ from uuid import uuid4
 
 _ATOMIC_WRITE_LOCK = threading.RLock()
 
-# Оточення агента, а не матеріал проєкту: віртуальне середовище, кеші пакетів
-# і кеші інструментів. Поки вони рахувалися артефактами, кожна read-only нода
-# хешувала сотні мегабайтів чужих файлів, а звичайний `uv pip` виглядав як
-# порушення пісочниці й зупиняв Flow.
+# Virtual environments, package caches and tool caches belong to the
+# agent environment. Including them in the artifact set forced each read-only
+# node to hash hundreds of megabytes of unrelated files. A routine `uv pip`
+# operation could look like a sandbox violation and stop the Flow.
 IGNORED_DIRECTORIES = frozenset(
     {
         ".git",
@@ -34,10 +35,15 @@ IGNORED_DIRECTORIES = frozenset(
 )
 
 
-def atomic_write_json(path: Path, value: Any) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
+def atomic_write_json(path: Path, value: Any, *, compact: bool = False) -> Path:
+    parent = path.parent
+    if not parent.is_dir():
+        parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
-    payload = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
+    if compact:
+        payload = json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n"
+    else:
+        payload = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
     with _ATOMIC_WRITE_LOCK:
         try:
             with temporary.open("w", encoding="utf-8", newline="\n") as stream:
@@ -51,17 +57,22 @@ def atomic_write_json(path: Path, value: Any) -> Path:
                     if attempt >= 5:
                         raise
                     time.sleep(0.01 * (2**attempt))
-        finally:
+        except BaseException:
+            # A successful replace already consumed the temporary file.
             with suppress(OSError):
                 temporary.unlink()
+            raise
     return path
 
 
 def file_sha256(path: Path) -> str:
+    """Stream a local file with a bounded buffer, including large PSDs and PNGs."""
     digest = sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
+    buffer = bytearray(128 * 1024)
+    view = memoryview(buffer)
+    with path.open("rb", buffering=0) as stream:
+        while size := stream.readinto(buffer):
+            digest.update(view[:size])
     return digest.hexdigest().upper()
 
 
@@ -83,34 +94,49 @@ def snapshot_workspace(
 ) -> dict[str, FileStamp]:
     root = workspace.resolve()
     snapshot: dict[str, FileStamp] = {}
-    for path in root.rglob("*"):
-        if not path.is_file():
-            continue
-        relative = path.relative_to(root).as_posix()
-        if any(
-            part.casefold() in IGNORED_DIRECTORIES
-            for part in path.relative_to(root).parts[:-1]
-        ):
-            continue
-        lowered = relative.casefold()
-        runtime_name = path.name.casefold()
-        if ignore_runtime and (
-            lowered.startswith(".flowai/runtime/")
-            or runtime_name in {"flowai-checkpoint.json", "flowai-run.json"}
-            or (
-                runtime_name.startswith(
-                    (".flowai-checkpoint.json.", ".flowai-run.json.")
-                )
-                and runtime_name.endswith(".tmp")
-            )
-        ):
-            continue
+    runtime_dir = root / ".flowai" / "runtime" if ignore_runtime else None
+    # Keep the relative prefix once per directory, not once per file.
+    pending = [(root, "")]
+    while pending:
+        current, prefix = pending.pop()
         try:
-            stat = path.stat()
-            digest = file_sha256(path) if hash_all else ""
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            if entry.name.casefold() in IGNORED_DIRECTORIES:
+                                continue
+                            path = Path(entry.path)
+                            if path == runtime_dir:
+                                continue
+                            # A Windows junction is a directory even with follow_symlinks=False.
+                            if os.name == "nt":
+                                attributes = entry.stat(follow_symlinks=False).st_file_attributes
+                                if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                                    continue
+                            pending.append((path, prefix + entry.name + "/"))
+                            continue
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
+                        runtime_name = entry.name.casefold()
+                        if ignore_runtime and (
+                            runtime_name in {"flowai-checkpoint.json", "flowai-run.json"}
+                            or (
+                                runtime_name.startswith(
+                                    (".flowai-checkpoint.json.", ".flowai-run.json.")
+                                )
+                                and runtime_name.endswith(".tmp")
+                            )
+                        ):
+                            continue
+                        info = entry.stat(follow_symlinks=False)
+                        digest = file_sha256(Path(entry.path)) if hash_all else ""
+                    except OSError:
+                        continue
+                    relative = prefix + entry.name
+                    snapshot[relative] = FileStamp(info.st_size, info.st_mtime_ns, digest)
         except OSError:
             continue
-        snapshot[relative] = FileStamp(stat.st_size, stat.st_mtime_ns, digest)
     return snapshot
 
 
@@ -128,6 +154,7 @@ def diff_workspace(
     deleted: list[dict[str, Any]] = []
     for relative, stamp in after.items():
         prior = before.get(relative)
+        changed_hash = ""
         if prior is None:
             kind = generated
         elif prior.size != stamp.size or prior.mtime_ns != stamp.mtime_ns:
@@ -146,7 +173,7 @@ def diff_workspace(
             continue
         path = root / Path(relative)
         try:
-            digest = file_sha256(path) if hash_changed else ""
+            digest = (changed_hash or file_sha256(path)) if hash_changed else ""
         except OSError:
             # An atomic writer may have renamed its temporary file after the
             # snapshot. It is runtime noise, not a user artifact mutation.
@@ -178,7 +205,11 @@ def _png_dimensions(path: Path) -> tuple[int, int] | None:
     try:
         with path.open("rb") as stream:
             header = stream.read(24)
-        if header[:8] == b"\x89PNG\r\n\x1a\n" and header[12:16] == b"IHDR":
+        if (
+            len(header) == 24
+            and header[:8] == b"\x89PNG\r\n\x1a\n"
+            and header[12:16] == b"IHDR"
+        ):
             return struct.unpack(">II", header[16:24])
     except OSError:
         return None
@@ -245,16 +276,16 @@ def qa_packet(
     return payload
 
 
-# Час зміни — це метадані, а не вміст. Поки `mtime_ns` входив у матеріал
-# хеша, байт-ідентичний результат щоразу давав новий `packet_hash`, і
-# детермінований QA-кеш не міг влучити жодного разу.
+# Modification time is metadata. Including `mtime_ns` in the digest
+# changed `packet_hash` even for identical bytes, preventing
+# any deterministic QA cache hits.
 _VOLATILE_EVIDENCE_FIELDS = frozenset({"mtime_ns"})
 
 
 def _packet_identity(payload: dict[str, Any]) -> dict[str, Any]:
-    """Матеріал хеша: лише те, що справді описує перевірювані файли."""
-    # Номер спроби теж не описує файли: якщо Executor нічого не змінив,
-    # QA не має перевіряти той самий результат заново.
+    """Hash only the information that describes the files being checked."""
+    # The attempt number is also independent of file content. When the
+    # Executor changes nothing, QA can reuse the previous assessment.
     identity = {
         key: value
         for key, value in payload.items()
@@ -277,7 +308,7 @@ def write_audit_report(
     node_id: str,
     mutation: dict[str, Any],
 ) -> Path:
-    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
     target = (
         workspace.resolve()
         / ".flowai"
@@ -338,7 +369,7 @@ def write_versioned_attempt_manifest(
         {
             "task_id": task_id,
             "attempt_id": attempt_id,
-            "recorded_at": datetime.now(UTC).isoformat(),
+            "recorded_at": datetime.now(timezone.utc).isoformat(),
         }
     )
     manifest_path = atomic_write_json(directory / "manifest.json", enriched)
@@ -393,7 +424,7 @@ def index_legacy_attempt_files(
         )
     payload = {
         "task_id": task_id,
-        "indexed_at": datetime.now(UTC).isoformat(),
+        "indexed_at": datetime.now(timezone.utc).isoformat(),
         "artifact_directory": str(directory),
         "migration_policy": "indexed_in_place; no files moved or deleted",
         "files": records,

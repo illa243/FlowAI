@@ -4,6 +4,7 @@ import json
 import logging
 import re
 import shutil
+import tempfile
 import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -14,10 +15,10 @@ SKILLS_ROOT = Path.home() / ".codex" / "skills"
 FLOWAI_DIR = SKILLS_ROOT / ".flowai"
 CATEGORIES_FILE = FLOWAI_DIR / "categories.json"
 BACKUPS_DIR = FLOWAI_DIR / "backups"
-DEFAULT_CATEGORY = "Без категорії"
+DEFAULT_CATEGORY = "Uncategorized"
 SYSTEM_FOLDER = ".system"
 
-# Скільки символів опису лишати в каталозі, який їде в промпт агента.
+# Maximum length of skill descriptions in the agent's catalog.
 DESCRIPTION_LIMIT = 240
 
 LOGGER = logging.getLogger(__name__)
@@ -32,7 +33,7 @@ def _unquote(value: str) -> str:
 
 
 def read_frontmatter(text: str) -> tuple[str, str]:
-    """Витягти `name` і `description` із YAML-заголовка SKILL.md."""
+    """Read `name` and `description` from the YAML header of SKILL.md."""
     match = _FRONTMATTER.match(text)
     if match is None:
         return "", ""
@@ -42,7 +43,7 @@ def read_frontmatter(text: str) -> tuple[str, str]:
 
 @dataclass(slots=True)
 class SkillEntry:
-    """Один скіл Codex так, як його бачить FlowAI."""
+    """One Codex skill as seen by FlowAI."""
 
     name: str
     description: str
@@ -59,7 +60,7 @@ class SkillEntry:
 
     @property
     def reference_files(self) -> list[Path]:
-        """Markdown із `references/` — саме його дозволено правити Рев'юеру."""
+        """Markdown from `references/` that the Reviewer may edit."""
         directory = self.path / "references"
         if not directory.is_dir():
             return []
@@ -73,7 +74,7 @@ class SkillEntry:
 
     @property
     def editable(self) -> bool:
-        """Системні скіли ставить Codex — правити й видаляти їх не можна."""
+        """Codex manages system skills. Editing and deletion are disabled."""
         return self.scope != "system"
 
 
@@ -85,7 +86,7 @@ def _entry_from_directory(directory: Path, scope: str) -> SkillEntry:
             description="",
             path=directory,
             scope=scope,
-            error=f"У папці немає SKILL.md: {directory}",
+            error=f"No SKILL.md in directory: {directory}",
         )
     try:
         text = skill_file.read_text(encoding="utf-8-sig", errors="replace")
@@ -107,7 +108,7 @@ def _entry_from_directory(directory: Path, scope: str) -> SkillEntry:
 
 
 def scan_skills(root: Path = SKILLS_ROOT) -> list[SkillEntry]:
-    """Прочитати скіли з диска — відкат, коли SDK не відповідає."""
+    """Read skills from disk when the SDK is unavailable."""
     if not root.is_dir():
         return []
     entries: list[SkillEntry] = []
@@ -126,7 +127,7 @@ def scan_skills(root: Path = SKILLS_ROOT) -> list[SkillEntry]:
 
 
 def catalogue_text(entries: list[SkillEntry]) -> str:
-    """Каталог скілів одним рядком на скіл для промпта Рев'юера."""
+    """Format one skill per line for the Reviewer's prompt."""
     lines: list[str] = []
     for entry in entries:
         if not entry.enabled or entry.error:
@@ -150,13 +151,13 @@ def _entry_from_record(record: dict[str, Any]) -> SkillEntry:
 
 
 def list_skills(codex: Any | None = None, root: Path = SKILLS_ROOT) -> list[SkillEntry]:
-    """Каталог скілів: спершу SDK, якщо він мовчить — диск."""
+    """Get skills from the SDK, falling back to disk."""
     records: list[dict[str, Any]] = []
     if codex is not None and hasattr(codex, "list_skills"):
         try:
             records = codex.list_skills()
         except Exception:
-            LOGGER.exception("Не вдалося отримати каталог скілів із SDK")
+            LOGGER.exception("Could not load the skill catalog from the SDK")
             records = []
     if not records:
         return scan_skills(root)
@@ -165,7 +166,7 @@ def list_skills(codex: Any | None = None, root: Path = SKILLS_ROOT) -> list[Skil
 
 
 def load_categories(path: Path = CATEGORIES_FILE) -> dict[str, str]:
-    """Мапа «ім'я скіла → категорія». Биті дані мовчки ігноруються."""
+    """Map skill names to categories and ignore malformed entries."""
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -190,7 +191,7 @@ def save_categories(mapping: dict[str, str], path: Path = CATEGORIES_FILE) -> No
 def categorized(
     entries: list[SkillEntry], mapping: dict[str, str]
 ) -> dict[str, list[SkillEntry]]:
-    """Розкласти скіли по секціях; безкатегорійні — останньою секцією."""
+    """Group skills by category, with uncategorized entries last."""
     groups: dict[str, list[SkillEntry]] = {}
     for entry in entries:
         name = mapping.get(entry.name, "").strip() or DEFAULT_CATEGORY
@@ -209,7 +210,7 @@ def categorized(
 
 
 def backup_skill(entry: SkillEntry, root: Path = BACKUPS_DIR) -> Path:
-    """Скопіювати скіл цілком перед тим, як щось у ньому міняти."""
+    """Back up the entire skill before making changes."""
     stamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S-%f")
     target = root / entry.name / stamp
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -218,7 +219,7 @@ def backup_skill(entry: SkillEntry, root: Path = BACKUPS_DIR) -> Path:
 
 
 def list_backups(name: str, root: Path = BACKUPS_DIR) -> list[Path]:
-    """Копії одного скіла, найновіші останніми."""
+    """List the backups of one skill, newest last."""
     directory = root / name
     if not directory.is_dir():
         return []
@@ -226,23 +227,45 @@ def list_backups(name: str, root: Path = BACKUPS_DIR) -> list[Path]:
 
 
 def restore_skill(backup: Path, entry: SkillEntry) -> None:
-    """Повернути скіл зі збереженої копії, замінивши поточний вміст."""
+    """Replace the current skill with a saved copy."""
     if not entry.editable:
         raise PermissionError(
-            f"Скіл «{entry.name}» встановив Codex — його не можна відновлювати"
+            f"Codex manages “{entry.name}”. Restoring it is disabled."
         )
     if not backup.is_dir():
-        raise FileNotFoundError(f"Копію не знайдено: {backup}")
-    if entry.path.exists():
-        shutil.rmtree(entry.path)
-    shutil.copytree(backup, entry.path)
+        raise FileNotFoundError(f"Backup not found: {backup}")
+    if not (backup / "SKILL.md").is_file():
+        raise ValueError("The backup contains no SKILL.md")
+    # Copy first. The two renames stay on the same volume. Preserve the
+    # recovery directory if Windows refuses both install and rollback.
+    entry.path.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=".restore-", dir=entry.path.parent))
+    previous, replacement = staging / "previous", staging / "replacement"
+    keep_staging = False
+    try:
+        shutil.copytree(backup, replacement)
+        if entry.path.exists():
+            entry.path.rename(previous)
+        try:
+            replacement.rename(entry.path)
+        except OSError:
+            if previous.exists():
+                keep_staging = True
+                previous.rename(entry.path)
+                keep_staging = False
+            raise
+    finally:
+        if keep_staging:
+            LOGGER.error("Previous skill version kept at %s", previous)
+        else:
+            shutil.rmtree(staging, ignore_errors=True)
 
 
 def delete_skill(entry: SkillEntry) -> None:
-    """Відправити скіл у Кошик Windows — без безслідного стирання."""
+    """Send a skill to the Windows Recycle Bin for recoverable removal."""
     if not entry.editable:
         raise PermissionError(
-            f"Скіл «{entry.name}» встановив Codex — його не можна видалити"
+            f"Codex manages “{entry.name}”. Deletion is disabled."
         )
     from send2trash import send2trash
 
@@ -250,17 +273,17 @@ def delete_skill(entry: SkillEntry) -> None:
 
 
 def import_skill(source: Path, root: Path = SKILLS_ROOT) -> SkillEntry:
-    """Додати скіл у каталог із готової папки або .zip-архіву."""
+    """Add a skill from an existing folder or .zip archive."""
     root.mkdir(parents=True, exist_ok=True)
     if source.is_file() and source.suffix.casefold() == ".zip":
         return _import_archive(source, root)
     if not source.is_dir():
-        raise ValueError(f"Очікується папка скіла або .zip: {source}")
+        raise ValueError(f"Expected a skill folder or .zip archive: {source}")
     if not (source / "SKILL.md").is_file():
-        raise ValueError(f"У папці немає SKILL.md: {source}")
+        raise ValueError(f"No SKILL.md in directory: {source}")
     target = root / source.name
     if target.exists():
-        raise FileExistsError(f"Скіл «{source.name}» уже є в каталозі")
+        raise FileExistsError(f"Skill “{source.name}” is already in the catalog")
     shutil.copytree(source, target)
     return _entry_from_directory(target, "user")
 
@@ -272,26 +295,26 @@ def _import_archive(archive: Path, root: Path) -> SkillEntry:
             normalized = raw_name.replace("\\", "/")
             member = PurePosixPath(normalized)
             if member.is_absolute() or ".." in member.parts:
-                raise ValueError("Архів містить небезпечний шлях")
+                raise ValueError("The archive contains an unsafe path")
             if normalized and not normalized.endswith("/"):
                 names.append(normalized)
         roots = {name.split("/", 1)[0] for name in names}
         if len(roots) != 1:
             raise ValueError(
-                "Архів має містити рівно одну папку скіла верхнього рівня"
+                "The archive must contain exactly one top-level skill directory"
             )
         skill_name = roots.pop()
         if f"{skill_name}/SKILL.md" not in names:
-            raise ValueError(f"В архіві немає {skill_name}/SKILL.md")
+            raise ValueError(f"The archive does not contain {skill_name}/SKILL.md")
         target = root / skill_name
         if target.exists():
-            raise FileExistsError(f"Скіл «{skill_name}» уже є в каталозі")
+            raise FileExistsError(f"Skill “{skill_name}” is already in the catalog")
         bundle.extractall(root)
     return _entry_from_directory(target, "user")
 
 
 def _step_text(step: dict[str, Any]) -> str:
-    """Усе, де може трапитись шлях: команда, шлях файлу, текст кроку."""
+    """Possible locations of a path, including commands, file paths and step text."""
     detail = step.get("detail")
     parts: list[str] = [str(step.get("summary", ""))]
     if isinstance(detail, dict):
@@ -306,7 +329,7 @@ def _step_text(step: dict[str, Any]) -> str:
 
 
 def skills_used(steps: list[dict[str, Any]], root: Path = SKILLS_ROOT) -> list[str]:
-    """Повернути скіли, які агент справді відкривав під час свого ходу."""
+    """Return the skills the agent actually opened during its turn."""
     known = {entry.name.casefold(): entry.name for entry in scan_skills(root)}
     if not known:
         return []

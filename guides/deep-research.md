@@ -1,35 +1,34 @@
-# Deep research у FlowAI
+# Deep research in FlowAI
 
-Дослідницький Flow розкладає велику тему на окремі завдання, збирає докази,
-перевіряє кожен результат і формує підсумок. Цей довідник описує налаштування
-звичайних Executor і Task Reviewer у FlowAI 0.4.0 станом на 3 вересня 2026 року.
+Split a broad question into tasks, collect evidence for each one, review it
+and combine the accepted findings. This pattern uses the ordinary Task
+Executor and Task Reviewer nodes in FlowAI 0.4.0.
 
-## Що підтримує програма
+## Check available tools
 
-Окремої ноди, кнопки або API-конектора Deep Research у FlowAI немає. Доступний
-спосіб — підключити інструкції Deep research до агента, який працює через
-Codex SDK, і перевірити наявність потрібних пошукових інструментів у його
-середовищі. Назва Flow або вибір моделі самі по собі не вмикають пошук.
+Research uses instructions and the tools available in the agent's Codex
+environment. FlowAI has no dedicated Deep Research node, button or API
+connector. Choosing a model or naming the Flow does not enable web search.
 
-Поле **Скіли** показує локальний каталог `%USERPROFILE%/.codex/skills`.
-Skill, встановлений у кеші plugin, може не з'явитися там. У такому разі
-підключіть наявний `SKILL.md` через **MD-інструкції**. FlowAI прочитає текст
-і додасть його до постійних інструкцій ноди.
+The **Skills** field lists local skills under `%USERPROFILE%\.codex\skills`.
+A plugin's cached skill might be absent. If you already have its `SKILL.md`,
+add it under **Markdown instructions**. FlowAI reads its text into the node's
+persistent instructions. This does not install tools, a browser or a plugin.
 
-## Підготовка
+## Prepare the project
 
-1. Створіть окрему теку Flow. Збережіть у `brief/` опис продукту, аудиторії,
-   стадії розробки, бюджету й невідомих даних. Позначайте припущення явно.
-2. Підготуйте інструкції Deep research у `instructions/deep-research/` або
-   вкажіть шлях до встановленого skill. Якщо він посилається на інші файли,
-   додайте їх або забезпечте доступ за правильними шляхами.
-3. У поточному Codex перевірте доступ до вебпошуку й відкриття джерел.
-   MD-файл не встановлює інструментів, браузера, plugin чи підключень до сервісів.
-4. Задайте формат результату: звіт, список джерел, журнал пошуку, таблиці
-   рекомендацій і перелік прогалин. Для кожної категорії використовуйте
-   власну підтеку `artifacts/<task-id>/`.
+1. Create a folder for the Flow. Under `brief/`, describe the product, audience,
+   development stage, budget and unknowns. Label assumptions.
+2. Place research instructions in `instructions/deep-research/` or specify an
+   installed skill. Make sure files referenced by those instructions exist
+   and are readable.
+3. Check which search and source-reading tools the agent may use. Respect
+   the project's network restrictions.
+4. Define the deliverables for each category, including a report, sources,
+   search log, prioritized recommendations and evidence gaps. Use a separate
+   `artifacts/<task-id>/` directory for each category.
 
-Приклад фрагмента конфігурації Executor після створення зазначених файлів:
+After creating the instruction files, start with these executor settings.
 
 ```json
 {
@@ -44,69 +43,69 @@ Skill, встановлений у кеші plugin, може не з'явити�
 }
 ```
 
-Модель і міркування виберіть серед доступних у вашому Codex. `task_thread`
-зберігає контекст повторів однієї категорії й відокремлює його від наступної.
-Для QA задайте `read-only`, критерії активного завдання та власні інструкції
-перевірки. Якщо QA теж потребує дослідницького skill, підключіть його явно.
+Select a model and reasoning effort supported by your account. With
+`task_thread`, retries retain context for the current category and the next
+category starts separately. Give QA read-only access, the active task's
+criteria and its own review instructions. Attach research skills separately
+to the reviewer if needed.
 
-## Схема Flow
+## Route the work
 
-```text
-Tasks Manager.NEXT → Research Executor → Task Reviewer → Result
-        ↑                                               │
-        ├────────────────────── TRUE ───────────────────┤
-        └────────────────────── EXHAUSTED ───────────────┤
-Research Executor ←──────────── FALSE ───────────────────┘
-
-Tasks Manager.DONE → Підсумковий Executor → Підсумковий QA → Result
+```mermaid
+flowchart LR
+    T[Tasks Manager] -->|NEXT| E[Research Executor]
+    E --> Q[Task Reviewer] --> R{Result}
+    R -->|FALSE| E
+    R -->|TRUE| T
+    R -->|EXHAUSTED| T
+    T -->|DONE| S[Synthesis Executor] --> V[Final QA] --> F{Final Result}
 ```
 
-| Зв'язок | Мапінг |
+| Edge | Mapping |
 | --- | --- |
 | Tasks Manager.NEXT → Research Executor | `data.prompt → prompt` |
 | Research Executor → Task Reviewer | `data → work` |
 | Task Reviewer → Result | `data → review` |
 | Result.FALSE → Research Executor | `data.retry_context → prompt` |
-| Result.TRUE / EXHAUSTED → Tasks Manager | `data → input` |
-| Tasks Manager.DONE → Підсумковий Executor | `data → input` |
+| Result.TRUE or EXHAUSTED → Tasks Manager | `data → input` |
+| Tasks Manager.DONE → Synthesis Executor | `data → input` |
 
-За прямого підключення менеджера до виконавця встановіть
-`Task Reviewer.criteria_node` у ID менеджера: тоді критерії відповідають
-поточній категорії. Якщо між ними є Prompt Reviewer, можна використовувати
-його уточнений промпт як еталон.
+When the manager feeds the executor directly, set `criteria_node` on
+Task Reviewer to the manager ID so QA checks the active category. If a
+Prompt Reviewer comes between them, its refined prompt can supply the criteria.
 
-EXHAUSTED — необов'язкова політика продовження після невдачі. Якщо підключаєте
-її, фінальний етап повинен прочитати статуси всіх завдань і показати провали
-та неповне покриття. DONE означає завершення черги, а не приймання кожного звіту.
+Use `EXHAUSTED` only if the Flow should continue after a failure. The synthesis
+stage must inspect every task status and report missing coverage. `DONE`
+confirms the end of the queue. Some tasks may still have failed.
 
-## Вимоги до кожного дослідження
+## Specify evidence requirements
 
-- Використовуйте перевірені джерела: URL, автор/організація, дата публікації
-  та дата перевірки. Для правил платформ починайте з офіційної документації.
-- Відокремлюйте факти, досвід автора й власні висновки. Пояснюйте суперечності
-  між джерелами та невизначеність.
-- Для YouTube зберігайте назву, канал, URL, дату, корисні таймкоди й підставу
-  висновку: відео, субтитри або лише опис. Не видавайте опис за перегляд відео.
-- Показуйте релевантність до конкретного продукту, пріоритет, трудомісткість
-  і спосіб вимірювання результату. Недоступні дані позначайте як прогалини.
-- Ведіть журнал запитів і критерії завершення. «Вся інформація інтернету»
-  не є перевірюваним критерієм; задайте теми, період, мови та мінімальне покриття.
-- Контакти авторів беріть із публічних професійних сторінок. Підготовка списку
-  не означає автоматичного надсилання листів, повідомлень або ключів гри.
+- Record the URL, author or organization, publication date and access date
+  for each source. Prefer official documentation for platform policies.
+- Distinguish documented facts, an author's experience and your own
+  conclusions. Explain conflicting evidence and uncertainty.
+- For videos, record title, channel, URL, date, useful timestamps and the
+  material you inspected. Identify whether a claim comes from playback,
+  captions or the description.
+- Connect recommendations to the product, priority, effort and a measurable
+  outcome. Mark inaccessible evidence as a gap.
+- Keep a query log and define the topics, time span, languages and minimum
+  coverage that determine when to stop.
+- Use public professional pages for author contact information. Compiling a
+  list does not authorize sending messages, emails or game keys.
 
-QA має перевіряти відповідність вимогам, файли й джерела, а не лише довжину
-звіту. Для TRUE потрібні узгоджені `verdict`, `score`, `issues` і `must_fix`.
-`missing_requirement` є блокувальною категорією навіть із severity warning;
-докладно — [контракт QA](../DOCUMENTATION.md#qa-та-повторні-спроби).
+QA should inspect the files and evidence against the requirements.
+A passing verdict needs consistent `verdict`, `score`, `issues` and `must_fix`.
+A `missing_requirement` blocks acceptance even at warning severity.
+See [QA and retries](../DOCUMENTATION.md#qa-and-retries).
 
-## Перевірка перед довгим запуском
+## Before a long run
 
-Спочатку перевірте граф, доступність файлів інструкцій і роботу пошуку на
-невеликому завданні. Імітація `FLOWAI_FAKE_CODEX=1` перевіряє маршрути, але
-не доводить доступ до інтернету або якість дослідження. Під час нового збору
-актуальних відомостей перевіряйте, чи налаштований кеш QA не повертає стару
-оцінку незмінених локальних файлів.
+Validate the graph and try a small task to check file access and the approved
+research tools. `FLOWAI_FAKE_CODEX=1` can exercise routing but cannot verify
+live search or research quality. When recency matters, check whether the QA
+cache might reuse an assessment of unchanged local files.
 
-Великі результати зберігайте на диску; передавайте між нодами ID завдання,
-короткий підсумок, фактичні шляхи файлів і статус. Підсумковий етап повинен
-прочитати прийняті звіти, звірити суперечності й сформувати план дій.
+Store large reports on disk. Pass the task ID, a summary, actual output paths
+and status between nodes. The synthesis stage should read the accepted reports,
+resolve contradictions and produce an action plan.

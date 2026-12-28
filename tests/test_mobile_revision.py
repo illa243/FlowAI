@@ -1,4 +1,4 @@
-"""Мобільна ревізія Game UI Flow: Photoshop з першого кроку і контракт варіанта."""
+"""Mobile Game UI Flow requires Photoshop from the start and a variant contract."""
 
 from __future__ import annotations
 
@@ -27,16 +27,16 @@ def _fake_codex(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(codex_adapter, "FAKE_RESPONDER", verdict_script())
 
 
-# --- Photoshop перед першим концептом ---------------------------------------
+# --- Photoshop before the first concept ------------------------------------
 
 
 def test_photoshop_preflight_pauses_before_the_agent_turn(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Без Photoshop нема чим малювати вже перший раунд, а не лише PSD Builder."""
+    """Even the first concept round needs Photoshop, well before PSD Builder."""
 
     def broken_preflight(self: PhotoshopAutomation) -> Path:
-        raise PhotoshopAutomationError("Adobe Photoshop 2022 або новіший не знайдено")
+        raise PhotoshopAutomationError("Adobe Photoshop 2022 or later was not found")
 
     monkeypatch.setattr(PhotoshopAutomation, "preflight", broken_preflight)
     pipeline = Pipeline(tmp_path)
@@ -54,7 +54,7 @@ def test_photoshop_preflight_pauses_before_the_agent_turn(
         for event in events
         if event.get("type") == "intervention_required"
     ]
-    assert requests, "нода мусить зупинитися до ходу агента, а не після нього"
+    assert requests, "the node must stop before the agent turn"
     assert requests[0]["type"] == "photoshop_attention"
     assert not any(event.get("type") == "run_finished" for event in events)
     executor_calls = [
@@ -62,13 +62,13 @@ def test_photoshop_preflight_pauses_before_the_agent_turn(
         for call in codex_adapter.FAKE_CALLS
         if call.get("model") == "executor-model"
     ]
-    assert not executor_calls, "хід агента без Photoshop — змарнований хід"
+    assert not executor_calls, "an agent turn without Photoshop would be wasted"
 
 
 def test_photoshop_preflight_alone_demands_no_psd_artifact(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Preflight — це лише «Photoshop є»; вимога кінцевого .psd лишається Builder-ноді."""
+    """Preflight checks Photoshop availability. Only Builder requires a final PSD."""
 
     monkeypatch.setattr(PhotoshopAutomation, "preflight", lambda self: tmp_path)
     pipeline = Pipeline(tmp_path)
@@ -85,22 +85,22 @@ def test_photoshop_preflight_alone_demands_no_psd_artifact(
 
 
 def test_the_template_checks_photoshop_before_the_first_concept() -> None:
-    """§6: перевірка виконується перед Concept Executor, а не перед PSD Builder."""
+    """§6: run the check before Concept Executor, well ahead of PSD Builder."""
 
     workflow = load_workflow(TEMPLATE)
 
     assert workflow.find("concept-executor").config.get("photoshop_preflight") is True
     assert workflow.find("synthesis-executor").config.get("photoshop_preflight") is True
-    # Builder зберігає повний контракт: preflight + validate_psd кандидата.
+    # Builder keeps the full contract with preflight and candidate validate_psd.
     assert workflow.find("psd-builder").config.get("photoshop_required") is True
     assert not workflow.find("psd-builder").config.get("photoshop_preflight")
 
 
-# --- контракт варіанта §4.2 -------------------------------------------------
+# --- Variant contract §4.2 -------------------------------------------------
 
 
 def test_find_variants_keeps_the_mobile_contract_fields() -> None:
-    """board/layout/psd — частина контракту варіанта, а не декор manifest-а."""
+    """board/layout/psd are required parts of the variant contract."""
 
     payload = {
         "work": {
@@ -132,7 +132,7 @@ def test_find_variants_keeps_the_mobile_contract_fields() -> None:
 
 
 def test_the_template_variant_schema_names_the_new_files() -> None:
-    """output_schema — це те, що бачить агент; без полів контракту їх не буде."""
+    """The agent relies on output_schema, so it must include the contract fields."""
 
     workflow = load_workflow(TEMPLATE)
     schema = workflow.find("concept-executor").config["output_schema"]

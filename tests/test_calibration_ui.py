@@ -40,22 +40,22 @@ def make_report(**overrides: object) -> CalibrationReport:
         node_id="stop-1",
         node_title="Calibration Stop",
         task_id="task-1",
-        task_title="Зробити карту",
-        workflow_name="Карти",
+        task_title="Create a map",
+        workflow_name="Maps",
         attempt=1,
         threshold=1,
-        verdict_reason="Пропорції поламані",
-        summary="Скіл не описує сітку",
-        root_cause="У SKILL.md немає правила",
+        verdict_reason="Incorrect proportions",
+        summary="The skill does not describe the grid",
+        root_cause="SKILL.md has no rule",
         points=[
             RejectionPoint(
-                title="Сітка з'їхала",
-                detail="Об'єкти не в вузлах",
+                title="The grid shifted",
+                detail="Objects are off the grid points",
                 images=[
-                    RejectionImage(path="C:/out/map.png", note="Ліва частина")
+                    RejectionImage(path="C:/out/map.png", note="Left side")
                 ],
             ),
-            RejectionPoint(title="Тіні різні"),
+            RejectionPoint(title="Inconsistent shadows"),
         ],
         skills_used=["birds-map"],
         skills_missing=["image-cutout"],
@@ -63,9 +63,9 @@ def make_report(**overrides: object) -> CalibrationReport:
             ProposedEdit(
                 target="task_prompt",
                 task_id="task-1",
-                label="Уточнити сітку",
-                before="Зробити карту",
-                after="Зробити карту з об'єктами у вузлах",
+                label="Clarify the grid",
+                before="Create a map",
+                after="Create a map with objects on vertices",
             )
         ],
     )
@@ -84,26 +84,26 @@ def make_dialog(report: CalibrationReport) -> CalibrationDialog:
 
 
 def test_build_rows_marks_an_unchanged_line() -> None:
-    rows = build_rows("однаково", "однаково")
+    rows = build_rows("same", "same")
     assert [row.kind for row in rows] == ["equal"]
-    assert rows[0].left == "однаково"
-    assert rows[0].right == "однаково"
+    assert rows[0].left == "same"
+    assert rows[0].right == "same"
 
 
 def test_build_rows_marks_a_replacement() -> None:
-    rows = build_rows("було так", "стало інакше")
+    rows = build_rows("original", "changed")
     assert [row.kind for row in rows] == ["replace"]
 
 
 def test_build_rows_marks_a_deletion() -> None:
-    rows = build_rows("перший\nдругий", "перший")
+    rows = build_rows("first\nsecond", "first")
     assert [row.kind for row in rows] == ["equal", "delete"]
     assert rows[1].right == ""
     assert rows[1].right_number == 0
 
 
 def test_build_rows_marks_an_insertion() -> None:
-    rows = build_rows("перший", "перший\nдругий")
+    rows = build_rows("first", "first\nsecond")
     assert [row.kind for row in rows] == ["equal", "insert"]
     assert rows[1].left == ""
     assert rows[1].left_number == 0
@@ -121,7 +121,7 @@ def test_build_rows_numbers_both_sides() -> None:
 def test_diff_view_starts_accepted() -> None:
     view = DiffView(
         ProposedEdit(
-            target="task_prompt", label="Уточнити", before="старе", after="нове"
+            target="task_prompt", label="Clarify", before="old", after="new"
         )
     )
     assert view.accepted is True
@@ -130,7 +130,7 @@ def test_diff_view_starts_accepted() -> None:
 
 def test_unchecking_the_view_updates_the_edit() -> None:
     edit = ProposedEdit(
-        target="task_prompt", label="Уточнити", before="старе", after="нове"
+        target="task_prompt", label="Clarify", before="old", after="new"
     )
     view = DiffView(edit)
     view.checkbox.setChecked(False)
@@ -142,39 +142,39 @@ def test_diff_view_fills_the_table_with_both_sides() -> None:
     view = DiffView(
         ProposedEdit(
             target="task_prompt",
-            label="Уточнити",
-            before="перший\nдругий",
-            after="перший\nтретій",
+            label="Clarify",
+            before="first\nsecond",
+            after="first\nthird",
         )
     )
     assert view.table.rowCount() == 2
-    assert view.table.item(0, 1).text() == "перший"
-    assert view.table.item(1, 1).text() == "другий"
-    assert view.table.item(1, 3).text() == "третій"
+    assert view.table.item(0, 1).text() == "first"
+    assert view.table.item(1, 1).text() == "second"
+    assert view.table.item(1, 3).text() == "third"
 
 
 def test_diff_view_shows_the_label_and_rationale() -> None:
     view = DiffView(
         ProposedEdit(
             target="skill_file",
-            label="Додати правило сітки",
-            rationale="Інакше об'єкти лягають між вузлами",
+            label="Add a grid rule",
+            rationale="Otherwise the objects are placed between grid points",
             before="a",
             after="b",
             path="C:/skills/birds-map/SKILL.md",
             skill="birds-map",
         )
     )
-    assert "Додати правило сітки" in view.checkbox.text()
+    assert "Add a grid rule" in view.checkbox.text()
     assert "birds-map / SKILL.md" in view.path_label.text()
-    assert "між вузлами" in view.rationale_label.text()
+    assert "between grid points" in view.rationale_label.text()
 
 
 def test_dialog_has_two_tabs_in_the_right_order() -> None:
     dialog = make_dialog(make_report())
     assert dialog.tabs.count() == 2
-    assert dialog.tabs.tabText(0) == "Чому відхилено"
-    assert dialog.tabs.tabText(1).startswith("Пропоновані правки")
+    assert dialog.tabs.tabText(0) == "Why it failed"
+    assert dialog.tabs.tabText(1).startswith("Proposed edits")
     assert dialog.tabs.currentIndex() == 0
 
 
@@ -186,14 +186,14 @@ def test_every_point_gets_a_note_field() -> None:
     dialog = make_dialog(make_report())
     assert len(dialog.point_cards) == 2
     assert isinstance(dialog.point_cards[0], RejectionPointCard)
-    dialog.point_cards[0].note.setPlainText("Виправити вручну")
+    dialog.point_cards[0].note.setPlainText("Fix manually")
     dialog.commit_notes()
-    assert dialog.report.points[0].user_note == "Виправити вручну"
+    assert dialog.report.points[0].user_note == "Fix manually"
 
 
 def test_image_note_is_shown_next_to_the_path() -> None:
     card = make_dialog(make_report()).point_cards[0]
-    assert card.image_rows[0].text().find("Ліва частина") >= 0
+    assert card.image_rows[0].text().find("Left side") >= 0
     assert card.image_rows[0].toolTip() == "C:/out/map.png"
 
 
@@ -235,34 +235,34 @@ def test_optimizer_sections_use_authoritative_executor_and_qa_names() -> None:
         node_reviews=[
             NodeOptimizationReview(
                 node_id="exec",
-                node_title="Застарілий Executor",
+                node_title="Obsolete Executor",
                 score=72,
-                summary="Є повторне читання.",
+                summary="A file was read twice.",
                 findings=[
                     OptimizationFinding(
-                        action="Повторне читання",
+                        action="Repeated read",
                         assessment="suboptimal",
-                        evidence="Кроки 2 і 5",
-                        better_alternative="Повторно використати результат",
-                        expected_gain="Швидше на один виклик",
+                        evidence="Steps 2 and 5",
+                        better_alternative="Reuse the result",
+                        expected_gain="One fewer call",
                     )
                 ],
-                recommendations=["Кешувати прочитане"],
+                recommendations=["Cache the content"],
             ),
             NodeOptimizationReview(
                 node_id="qa",
-                node_title="Застарілий QA",
+                node_title="Obsolete QA",
                 score=84,
-                summary="Перевірка доказова.",
+                summary="The check uses evidence.",
             ),
         ],
         edits=[
             ProposedEdit(
                 target="node_instructions",
                 node_id="exec",
-                label="Скоротити Executor",
-                before="довго",
-                after="коротко",
+                label="Simplify Executor",
+                before="long",
+                after="short",
             )
         ],
     )
@@ -282,15 +282,15 @@ def test_optimizer_sections_use_authoritative_executor_and_qa_names() -> None:
         label.text()
         for label in dialog.node_section_frames["qa"].findChildren(QLabel)
     ]
-    assert "Оцінка ефективності: 84/100" in qa_texts
-    assert "Правки не рекомендовані" in qa_texts
+    assert "Efficiency score: 84/100" in qa_texts
+    assert "No changes recommended" in qa_texts
 
 
 def test_stale_node_edit_is_visible_but_cannot_be_applied() -> None:
     stale = ProposedEdit(
         target="node_instructions",
         node_id="gone-node",
-        label="Не застосовувати до видаленої ноди",
+        label="Do not apply to a deleted node",
         before="a",
         after="b",
     )
@@ -331,9 +331,9 @@ def test_inspector_auto_skip_round_trips_and_disables_threshold() -> None:
 
 
 def test_analysis_error_is_shown_as_a_banner() -> None:
-    dialog = make_dialog(make_report(analysis_error="Агент упав"))
+    dialog = make_dialog(make_report(analysis_error="Agent crashed"))
     assert dialog.error_banner.isVisible() is True
-    assert "Агент упав" in dialog.error_banner.text()
+    assert "Agent crashed" in dialog.error_banner.text()
 
 
 def test_no_banner_when_the_analysis_succeeded() -> None:
@@ -341,10 +341,10 @@ def test_no_banner_when_the_analysis_succeeded() -> None:
 
 
 def build_session_workflow() -> tuple[Workflow, dict[str, FlowNode]]:
-    workflow = Workflow(name="Карти")
+    workflow = Workflow(name="Maps")
     manager = FlowNode.create("tasks_manager")
     manager.config["tasks"] = [
-        {"id": "task-1", "prompt": "Зробити карту", "attachments": []}
+        {"id": "task-1", "prompt": "Create a map", "attachments": []}
     ]
     executor = FlowNode.create("executor")
     reviewer = FlowNode.create("task_reviewer")
@@ -407,7 +407,7 @@ def test_apply_writes_the_task_prompt_and_queues_a_retry(
         session, calibration_request(report, nodes["stop"].id, tmp_path)
     )
     assert nodes["manager"].config["tasks"][0]["prompt"] == (
-        "Зробити карту з об'єктами у вузлах"
+        "Create a map with objects on vertices"
     )
     assert session.intervention_responses[nodes["stop"].id] == {
         "action": "retry_task"
@@ -456,9 +456,9 @@ def test_apply_routes_optimizer_diffs_to_executor_and_qa(
             ProposedEdit(
                 target="node_instructions",
                 node_id=nodes["manager"].id,
-                label="Стороння нода",
+                label="Unrelated node",
                 before="",
-                after="не застосовувати",
+                after="do not apply",
             ),
         ],
     )
@@ -491,7 +491,7 @@ def test_retry_continues_without_touching_the_prompt(
     window._show_calibration(
         session, calibration_request(report, nodes["stop"].id, tmp_path)
     )
-    assert nodes["manager"].config["tasks"][0]["prompt"] == "Зробити карту"
+    assert nodes["manager"].config["tasks"][0]["prompt"] == "Create a map"
     assert session.intervention_responses[nodes["stop"].id] == {
         "action": "continue"
     }
@@ -506,7 +506,7 @@ def test_user_notes_are_saved_back_to_disk(
     report = make_report(node_id=nodes["stop"].id)
 
     def choose(dialog: CalibrationDialog) -> int:
-        dialog.point_cards[0].note.setPlainText("Моє бачення")
+        dialog.point_cards[0].note.setPlainText("My feedback")
         dialog._decide("retry")
         return 1
 
@@ -517,7 +517,7 @@ def test_user_notes_are_saved_back_to_disk(
     )
     saved = load_report(tmp_path)
     assert saved is not None
-    assert saved.points[0].user_note == "Моє бачення"
+    assert saved.points[0].user_note == "My feedback"
     session.dirty = False
     window.close()
 
@@ -528,7 +528,7 @@ def test_pinned_skill_lands_on_the_executor(
     skills_root = tmp_path / "skills"
     (skills_root / "image-cutout").mkdir(parents=True)
     (skills_root / "image-cutout" / "SKILL.md").write_text(
-        "---\nname: image-cutout\ndescription: Фон\n---\n", encoding="utf-8"
+        "---\nname: image-cutout\ndescription: Background\n---\n", encoding="utf-8"
     )
     window, session, nodes = setup_window(tmp_path)
     report = make_report(node_id=nodes["stop"].id)
@@ -579,8 +579,8 @@ def test_notification_prefers_the_toast(
     window._notify_user(
         session,
         "FlowAI",
-        "Задачу відхилено",
-        actions=[ToastAction("edits", "Показати правки")],
+        "Task rejected",
+        actions=[ToastAction("edits", "Show revisions")],
     )
     assert sent[0][0] == "FlowAI"
     assert sent[0][2][0].id == "edits"
@@ -604,8 +604,8 @@ def test_notification_falls_back_to_the_tray(
         "flowai.ui.main_window.QSystemTrayIcon.isSystemTrayAvailable",
         staticmethod(lambda: True),
     )
-    window._notify_user(session, "FlowAI", "Задачу відхилено")
-    assert balloons == ["Задачу відхилено"]
+    window._notify_user(session, "FlowAI", "Task rejected")
+    assert balloons == ["Task rejected"]
     session.dirty = False
     window.close()
 
@@ -633,7 +633,7 @@ def test_calibration_notification_names_the_task(
         "type": "calibration",
         "node_id": nodes["stop"].id,
         "report": report.to_dict(),
-        "question": "Рев'ювер відхилив «Зробити карту»",
+        "question": "The reviewer rejected “Create a map”",
     }
     sent: list[str] = []
     monkeypatch.setattr(
@@ -641,7 +641,7 @@ def test_calibration_notification_names_the_task(
     )
     monkeypatch.setattr(window, "_update_workspace_actions", lambda: None)
     window._run_thread_finished(session.id)
-    assert any("Зробити карту" in message for message in sent)
+    assert any("Create a map" in message for message in sent)
     session.pending_intervention = None
     session.run_state = "idle"
     session.dirty = False

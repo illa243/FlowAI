@@ -104,14 +104,14 @@ class ResultImageGallery(QScrollArea):
 
 
 class ResultsDialog(AnimatedDialog):
-    """Підсумок завершеного Flow: що вийшло і де це лежить."""
+    """Summarize a completed Flow and the locations of its outputs."""
 
     def __init__(
         self, session: WorkspaceSession, parent: QWidget | None = None
     ) -> None:
         super().__init__(parent)
         self.session = session
-        self.setWindowTitle(f"Результати — {session.display_name}")
+        self.setWindowTitle(f"Results — {session.display_name}")
         self.setMinimumSize(960, 700)
 
         layout = QVBoxLayout(self)
@@ -123,7 +123,7 @@ class ResultsDialog(AnimatedDialog):
         self.files = QTreeWidget()
         self.files.setObjectName("generatedFilesTree")
         self.files.setColumnCount(2)
-        self.files.setHeaderLabels(["Файл", "Повний шлях"])
+        self.files.setHeaderLabels(["File", "Full path"])
         self.files.setColumnWidth(0, 300)
         self.files.setAlternatingRowColors(False)
         self.files.setIconSize(QSize(THUMBNAIL_HEIGHT, THUMBNAIL_HEIGHT))
@@ -131,8 +131,8 @@ class ResultsDialog(AnimatedDialog):
         self.files.customContextMenuRequested.connect(self._context_menu)
         layout.addWidget(self.files, 1)
 
-        self.all_files_button = QPushButton("Усі файли запуску")
-        self.stats_button = QPushButton("Статистика")
+        self.all_files_button = QPushButton("All files from this run")
+        self.stats_button = QPushButton("Statistics")
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.addButton(
             self.all_files_button, QDialogButtonBox.ButtonRole.ActionRole
@@ -149,12 +149,12 @@ class ResultsDialog(AnimatedDialog):
         done = sum(1 for item in tasks if item.get("status") == "completed")
         failed = sum(1 for item in tasks if item.get("status") == "failed")
         seconds = sum(float(item.get("seconds", 0.0) or 0.0) for item in tasks)
-        parts = [f"Flow «{self.session.display_name}» завершено"]
+        parts = [f"Flow “{self.session.display_name}” completed"]
         if tasks:
-            parts.append(f"виконано {done}/{len(tasks)}")
+            parts.append(f"completed {done}/{len(tasks)}")
             if failed:
-                parts.append(f"провалено {failed}")
-            parts.append(f"час завдань {seconds:.1f} с")
+                parts.append(f"failed {failed}")
+            parts.append(f"task time {seconds:.1f} s")
         label = QLabel(" · ".join(parts))
         label.setObjectName("sectionTitle")
         label.setWordWrap(True)
@@ -174,7 +174,7 @@ class ResultsDialog(AnimatedDialog):
         paths = self.result_paths()
         self.gallery.set_paths(paths)
         if not paths:
-            empty = QTreeWidgetItem(["Фінальних файлів немає", ""])
+            empty = QTreeWidgetItem(["No final files", ""])
             empty.setForeground(0, QColor("#94A3B8"))
             self.files.addTopLevelItem(empty)
             return

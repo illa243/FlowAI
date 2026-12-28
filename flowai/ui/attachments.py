@@ -36,7 +36,7 @@ class ImagePreviewDialog(AnimatedDialog):
 
         title = QLabel(path.name)
         title.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        close = QPushButton("Закрити")
+        close = QPushButton("Close")
         close.setObjectName("dangerButton")
         close.clicked.connect(self.accept)
         header = QHBoxLayout()
@@ -65,7 +65,7 @@ class ImagePreviewDialog(AnimatedDialog):
 
     def _update_pixmap(self) -> None:
         if self.original.isNull() or self.image.size().isEmpty():
-            self.image.setText(f"Не вдалося відкрити зображення:\n{self.path}")
+            self.image.setText(f"Could not open image:\n{self.path}")
             return
         self.image.setPixmap(
             self.original.scaled(
@@ -159,10 +159,10 @@ class AttachmentListWidget(QListWidget):
         self.setCurrentItem(item)
         path = Path(str(item.data(PATH_ROLE))).expanduser()
         menu = QMenu(self)
-        reveal = menu.addAction("Відкрити у Провіднику")
-        copy_path = menu.addAction("Скопіювати шлях")
+        reveal = menu.addAction("Show in File Explorer")
+        copy_path = menu.addAction("Copy path")
         menu.addSeparator()
-        remove = menu.addAction("Видалити зі списку")
+        remove = menu.addAction("Remove from list")
         chosen = menu.exec(self.viewport().mapToGlobal(position))
         if chosen is reveal:
             target = path.parent if path.parent != Path("") else Path.cwd()

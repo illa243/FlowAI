@@ -22,7 +22,7 @@ def test_projects_panel_recovers_hidden_floating_state_and_keeps_registry(
             {
                 "id": "saved-project",
                 "path": str(tmp_path / "project.flowai.json"),
-                "display_name": "Збережений проєкт",
+                "display_name": "Saved project",
                 "custom_name": True,
             }
         ],
@@ -72,7 +72,7 @@ def test_projects_panel_recovers_hidden_floating_state_and_keeps_registry(
             action.text()
             for action in recovered.view_menu.actions()
             if action.isCheckable()
-        ] == ["Проєкти", "Ноди", "Властивості", "Журнал виконання"]
+        ] == ["Projects", "Nodes", "Properties", "Run log"]
 
         recovered.restore_projects_panel_action.trigger()
         app.processEvents()

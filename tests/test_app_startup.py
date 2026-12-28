@@ -16,7 +16,7 @@ from flowai.ui.branding import APP_ICON_PATH, application_icon, export_windows_i
 
 
 def test_warm_codex_sdk_loads_the_module() -> None:
-    """SDK має бути в пам'яті ще до того, як інтерфейс стане інтерактивним."""
+    """Load the SDK before the user can interact with the UI."""
     for name in [item for item in sys.modules if item.startswith("openai_codex")]:
         del sys.modules[name]
     assert warm_codex_sdk() is True
@@ -24,14 +24,14 @@ def test_warm_codex_sdk_loads_the_module() -> None:
 
 
 def test_warm_codex_sdk_survives_missing_sdk(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Без встановленого SDK програма має стартувати, а не падати."""
+    """The application must start even if the SDK is missing."""
     for name in [item for item in sys.modules if item.startswith("openai_codex")]:
         del sys.modules[name]
     real_import = builtins.__import__
 
     def refuse(name: str, *args: object, **kwargs: object) -> object:
         if name == "openai_codex":
-            raise ImportError("немає такого модуля")
+            raise ImportError("no such module")
         return real_import(name, *args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(builtins, "__import__", refuse)

@@ -1,18 +1,16 @@
-# Технічні матеріали й архів
+# Technical notes and archive
 
-Актуальна документація користувача та формату Flow станом на 3 вересня 2026 року:
+For current behavior, start with the [project overview](../README.md),
+[user guide](../DOCUMENTATION.md), [node and edge reference](../FLOWAI_NODE_GUIDE.md)
+and [MCP guides](../guides/README.md).
 
-- [README програми](../README.md)
-- [Посібник користувача](../DOCUMENTATION.md)
-- [Специфікація нод і зв'язків](../FLOWAI_NODE_GUIDE.md)
-- [Практичні довідники MCP](../guides/README.md)
+## Historical records
 
-## Історичні матеріали
+The [August 25, 2026 performance audit](PERF_AUDIT_2026-08-25.md) and the
+[implementation plans](superpowers/plans/) record observations and proposals
+from the dates in their filenames. Some proposals have since shipped.
+Older APIs, local examples and measurements describe the versions under
+discussion at that time.
 
-[Аудит продуктивності від 25 серпня 2026 року](PERF_AUDIT_2026-08-25.md) і
-[плани реалізації](superpowers/plans/) описують стан та пропозиції на дати
-їх створення. Вони можуть містити вже виконані пункти, старі API й локальні
-приклади. Це архів рішень, а не перелік поточних можливостей чи відкритих задач.
-
-При розбіжностях звіряйте поведінку з поточним кодом, тестами та посібниками
-вище. Датовані документи збережено для історії без переписування їхніх висновків.
+Check the current implementation, tests and guides above before treating
+an archived task as outstanding or relying on a historical configuration.

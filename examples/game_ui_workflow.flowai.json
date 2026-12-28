@@ -3,9 +3,9 @@
   "name": "Game UI · 4 concepts → layered PSD",
   "workspace": "",
   "additional_folders": [
-    "C:\\Users\\illia\\Desktop\\UI_refs"
+    "C:\\FlowAI-Resources\\UI_refs"
   ],
-  "grill_summary": "Рішення користувача мають пріоритет. План Tasks погоджується один раз; PSD створюється лише після затвердження PNG. Стиль макетів має рівнятися на затверджений кеш аналізу 66 референсів modern-ui, а не запускати повний аналіз теки повторно.",
+  "grill_summary": "User decisions take priority. Get approval for the task plan once. Finish the deliverable PSD only after PNG approval. Match the approved modern-ui reference analysis. Reuse this cache instead of analyzing the whole library on each pass.",
   "nodes": [
     {
       "id": "ui-entry",
@@ -14,7 +14,7 @@
       "x": -1260,
       "y": -320,
       "config": {
-        "text": "Платформа фіксована: портретний казуальний мобайл (1080×1920, aspect 9:16…9:21). Опишіть UI-задачу, екрани, стани, стиль і обмеження. Додайте референси.",
+        "text": "The project targets a portrait casual mobile game (1080×1920, aspect ratios 9:16 to 9:21). Describe the UI task, screens, states, style and constraints. Attach references.",
         "json": {},
         "attachments": []
       }
@@ -33,18 +33,18 @@
         "skills": [
           {
             "name": "modern-ui",
-            "path": "C:\\Users\\illia\\.codex\\skills\\modern-ui"
+            "path": "C:\\FlowAI-Resources\\skills\\modern-ui"
           }
         ],
         "reference_cache": {
           "mode": "sha256_once",
-          "source_dir": "C:\\Users\\illia\\Desktop\\UI_refs",
-          "manifest_path": "C:\\Users\\illia\\.codex\\skills\\modern-ui\\references\\reference-manifest.json",
-          "analysis_path": "C:\\Users\\illia\\.codex\\skills\\modern-ui\\references\\ui-reference-analysis.md",
+          "source_dir": "C:\\FlowAI-Resources\\UI_refs",
+          "manifest_path": "C:\\FlowAI-Resources\\skills\\modern-ui\\references\\reference-manifest.json",
+          "analysis_path": "C:\\FlowAI-Resources\\skills\\modern-ui\\references\\ui-reference-analysis.md",
           "library_sha256": "efb174469a315311007dda9aea6d8ee12c7bd8566ca0debbd1bf11178e10b6b4"
         },
-        "instructions": "Перетвори одноразовий brief на UI project spec для портретного мобільного казуалу. platform завжди portrait_mobile. Дефолти, якщо brief не каже іншого: canvas 1080×1920, aspect_range 9:16…9:21, safe_area top 132 / bottom 100 / left 0 / right 0; кожне перевизначення винось у assumptions. Обери одну primary reference family і не більше двох supporting traits ОДИН РАЗ на весь проєкт у art_direction — не per-task; рівняйся на перевірений modern-ui analysis і не запускай повторний аналіз референсів. Першим task зроби UI kit, який видає ui_kit.json з токенами стилю (палітра, радіуси, рамки, шрифтові ролі, матеріали кнопок); кожен наступний screen task несе ui_kit_ref і anchor_plan. Один наступний task — один екран з усіма застосовними станами. States тільки зі словника: default, pressed, disabled, selected, locked, claimed, available, insufficient_currency, loading, empty, error; курсорні стани (hover, focus) заборонені. Обов'язковий мінімум станів виводь із ролі елемента: кнопка — default+pressed+disabled; купівля — плюс insufficient_currency; колекційний елемент — плюс locked+claimed; перемикач/таб — плюс selected; список — default+loading+empty. Кожен текстовий контрол проєктуй із запасом довжини рядка не менше 30%. Не приховуй відсутні дані: запиши їх у assumptions. Для restyle зберігай геометрію, якщо redesign не дозволено. Усі output paths тільки відносно теки проєкту.",
-        "prompt": "# Одноразовий brief\n{{entry_prompt}}\n\n# Рішення GrillMe\n{{grill_summary}}\n\nПоверни JSON з ui_project_spec і tasks. Spec повинен мати platform, canvas із safe_area та aspect_range, art_direction із primary_reference_family. Кожен task повинен мати id, title, prompt, screen, states, anchor_plan, ui_kit_ref, acceptance_criteria, attachments та export_profile (baseline або sliced).",
+        "instructions": "Turn the one-time brief into a UI project specification for a portrait mobile casual game. Always set platform to portrait_mobile. Unless the brief specifies otherwise, use a 1080×1920 canvas, aspect_range 9:16 to 9:21 and safe_area insets of 132 px at the top, 100 at the bottom and 0 on either side. Record overrides in assumptions. Choose one primary reference family and at most two supporting traits in art_direction ONCE for the entire project. Use the verified modern-ui analysis without rescanning the library. The first task must deliver a UI kit in ui_kit.json with palette, corner radii, frames, typographic roles and button materials. Give every subsequent screen task a ui_kit_ref and anchor_plan. Each task covers one screen with its applicable states. Allowed states are default, pressed, disabled, selected, locked, claimed, available, insufficient_currency, loading, empty and error. Exclude pointer states such as hover and focus. Derive required states from roles. Buttons need default, pressed and disabled. Purchases also need insufficient_currency. Collectibles add locked and claimed. Switches and tabs add selected. Lists need default, loading and empty. Allow at least 30% additional text length in every text control. Record missing information in assumptions. Preserve geometry during restyling unless a redesign is allowed. Use project-relative output paths only.",
+        "prompt": "# One-time brief\n{{entry_prompt}}\n\n# GrillMe decisions\n{{grill_summary}}\n\nReturn JSON containing ui_project_spec and tasks. Include platform, canvas with safe_area and aspect_range, and art_direction with primary_reference_family. Every task needs id, title, prompt, screen, states, anchor_plan, ui_kit_ref, acceptance_criteria, attachments and export_profile (baseline or sliced).",
         "prompt_source": "template",
         "output_format": "json",
         "output_schema": {
@@ -102,19 +102,19 @@
         "skills": [
           {
             "name": "modern-ui",
-            "path": "C:\\Users\\illia\\.codex\\skills\\modern-ui"
+            "path": "C:\\FlowAI-Resources\\skills\\modern-ui"
           }
         ],
         "reference_cache": {
           "mode": "sha256_once",
-          "source_dir": "C:\\Users\\illia\\Desktop\\UI_refs",
-          "manifest_path": "C:\\Users\\illia\\.codex\\skills\\modern-ui\\references\\reference-manifest.json",
-          "analysis_path": "C:\\Users\\illia\\.codex\\skills\\modern-ui\\references\\ui-reference-analysis.md",
+          "source_dir": "C:\\FlowAI-Resources\\UI_refs",
+          "manifest_path": "C:\\FlowAI-Resources\\skills\\modern-ui\\references\\reference-manifest.json",
+          "analysis_path": "C:\\FlowAI-Resources\\skills\\modern-ui\\references\\ui-reference-analysis.md",
           "library_sha256": "efb174469a315311007dda9aea6d8ee12c7bd8566ca0debbd1bf11178e10b6b4"
         },
         "criteria_node": "ui-entry",
-        "instructions": "Перевір повноту UI project spec для портретного мобільного казуалу. Blocking: platform не portrait_mobile; немає canvas із safe_area та aspect_range; курсорні стани (hover, focus, mouse-over); немає tasks; task не самодостатній; для create немає UI kit task із ui_kit.json; screen task не містить станів, обов'язкових для ролей його елементів (кнопка — default+pressed+disabled тощо); primary reference family вибрана не один раз на проєкт, а per-task, або не вибрана взагалі; assumptions приховані. Style direction має спиратися на перевірений modern-ui analysis.",
-        "prompt": "# Brief\n{{criteria}}\n\n# Запропонований UI project spec\n{{work}}\n\nПоверни QA schema зі stable defect_id.",
+        "instructions": "Review the UI project spec for a portrait mobile casual game. Block approval if platform is not portrait_mobile, canvas lacks safe_area or aspect_range, cursor states are included (hover, focus, mouse-over), tasks are missing, a task lacks instructions needed to execute it independently, a new design lacks a UI kit task delivering ui_kit.json, or a screen omits states required by its controls (buttons need default, pressed and disabled). Require one primary reference family for the entire project and explicit assumptions. Check the style against the verified modern-ui analysis.",
+        "prompt": "# Brief\n{{criteria}}\n\n# Proposed UI project spec\n{{work}}\n\nReturn the QA schema with stable defect_id values.",
         "output_format": "json"
       }
     },
@@ -169,20 +169,20 @@
         "skills": [
           {
             "name": "modern-ui",
-            "path": "C:\\Users\\illia\\.codex\\skills\\modern-ui"
+            "path": "C:\\FlowAI-Resources\\skills\\modern-ui"
           }
         ],
         "reference_cache": {
           "mode": "sha256_once",
-          "source_dir": "C:\\Users\\illia\\Desktop\\UI_refs",
-          "manifest_path": "C:\\Users\\illia\\.codex\\skills\\modern-ui\\references\\reference-manifest.json",
-          "analysis_path": "C:\\Users\\illia\\.codex\\skills\\modern-ui\\references\\ui-reference-analysis.md",
+          "source_dir": "C:\\FlowAI-Resources\\UI_refs",
+          "manifest_path": "C:\\FlowAI-Resources\\skills\\modern-ui\\references\\reference-manifest.json",
+          "analysis_path": "C:\\FlowAI-Resources\\skills\\modern-ui\\references\\ui-reference-analysis.md",
           "library_sha256": "efb174469a315311007dda9aea6d8ee12c7bd8566ca0debbd1bf11178e10b6b4"
         },
         "prompt_source": "input",
         "variant_contract_enabled": true,
         "enforce_project_outputs": true,
-        "instructions": "Малюй через Photoshop 2022 COM/JSX (runtime JSX лише в .flowai/runtime/): для кожного варіанта побудуй шаровий документ V0N.psd у tasks/<task-id>/concepts/round-NNN/ і з нього експортуй два PNG: V0N.png — екран на повний canvas в основному стані (канонічний артефакт) і V0N_board.png — той самий екран плюс прев'ю решти застосовних станів. Поруч поклади V0N_layout.json з точною геометрією з документа: bbox кожного інтерактивного елемента, роль, anchor, states, окремі tap_box і text_box, nine_slice margins для масштабованих панелей, critical для контролів, яким заборонено заходити в safe area. Дотримуй §2.2: tap_box не менше 144×144 px, проміжок між сусідніми tap_box не менше 24 px, критичні контроли поза safe area, текст із запасом ≥30% і тільки живими шарами. Ілюстративні ділянки (персонажі, пропси, мальовані фони) — art-placeholder шари з префіксом ART_ у правильному боксі плюс бриф у art_requests.json; якщо в references/art/ є готовий асет — встав його. Стиль: одна primary reference family проєкту і токени ui_kit.json; не перечитуй усі 66 джерел повторно. Функція, canvas, контент, states і art-placeholder бокси однакові в усіх чотирьох варіантів; композиція, hierarchy, shape language, materials і decoration різні. Збережи старі раунди. Створи manifest.json з SHA-256 обох PNG. На retry змінюй лише retry_variant_ids; інші файли й hash недоторканні. Усі записи лише в теці проєкту.",
+        "instructions": "Use Photoshop 2022 COM/JSX. Store runtime JSX only in .flowai/runtime/. For each variant, create a layered V0N.psd under tasks/<task-id>/concepts/round-NNN/. Export V0N.png as the canonical full-canvas screen in its primary state and V0N_board.png as the same screen with previews of the other states. Save V0N_layout.json beside them with exact document geometry. Record each interactive element's bbox, role, anchor, states, separate tap_box and text_box, nine_slice margins for scalable panels and a critical flag for controls that must avoid unsafe insets. Follow section 2.2. Make each tap_box at least 144×144 px, leave at least 24 px between tap boxes, keep critical controls inside the usable safe area and allow 30% text expansion. Use live text layers. For characters, props and painted backgrounds, use correctly sized ART_ placeholder layers and briefs in art_requests.json. Insert ready assets from references/art/ when available. Follow the project's primary reference family and ui_kit.json tokens. Reuse the reference analysis. Across all four variants, keep functionality, canvas, content, states and placeholder bounds identical. Vary composition, hierarchy, shapes, materials and decoration. Preserve earlier rounds. Write manifest.json with SHA-256 values for both PNGs. On retry, change only retry_variant_ids. Preserve every other file and hash. Write only inside the project.",
         "output_format": "json",
         "output_schema": {
           "task_id": "string",
@@ -221,19 +221,19 @@
         "skills": [
           {
             "name": "modern-ui",
-            "path": "C:\\Users\\illia\\.codex\\skills\\modern-ui"
+            "path": "C:\\FlowAI-Resources\\skills\\modern-ui"
           }
         ],
         "reference_cache": {
           "mode": "sha256_once",
-          "source_dir": "C:\\Users\\illia\\Desktop\\UI_refs",
-          "manifest_path": "C:\\Users\\illia\\.codex\\skills\\modern-ui\\references\\reference-manifest.json",
-          "analysis_path": "C:\\Users\\illia\\.codex\\skills\\modern-ui\\references\\ui-reference-analysis.md",
+          "source_dir": "C:\\FlowAI-Resources\\UI_refs",
+          "manifest_path": "C:\\FlowAI-Resources\\skills\\modern-ui\\references\\reference-manifest.json",
+          "analysis_path": "C:\\FlowAI-Resources\\skills\\modern-ui\\references\\ui-reference-analysis.md",
           "library_sha256": "efb174469a315311007dda9aea6d8ee12c7bd8566ca0debbd1bf11178e10b6b4"
         },
         "criteria_node": "ui-tasks",
-        "instructions": "Перевір V01–V04 окремо. Спершу числа за V0N_layout.json: tap_box ≥144×144 px (абсолютний мінімум 132), проміжки між tap_box ≥24 px, критичні контроли всередині safe area, у кожного елемента є anchor, states відповідають ролі (кнопка — default+pressed+disabled; купівля — плюс insufficient_currency; колекційний — плюс locked+claimed; перемикач — плюс selected; список — default+loading+empty), текст не торкається країв text_box, масштабовані елементи мають nine_slice. Порушення цих правил — technical_blocker, не visual_preference. Звір манифест із PNG: невидимий елемент манифеста або видимий контрол без запису — blocking. Потім стиль: відповідність primary reference family проєкту і токенам ui_kit.json; відхилення від токенів — technical_blocker. Art-placeholder не дефект, якщо бокс правильний і описаний в art_requests.json; валити за відсутність намальованого арту заборонено. Порівняй manifest, файли й SHA-256 обох PNG. Не відхиляй прийняті варіанти через дефект іншого. Поверни retry_variant_ids тільки для failed variants і stable defect_id.",
-        "prompt": "# Task/spec\n{{criteria}}\n\n# Concept round\n{{work}}\n\nПоверни verdict, score, variant_reviews, retry_variant_ids, issues, must_fix та evidence_files.",
+        "instructions": "Review V01–V04 independently. Check V0N_layout.json first. Target tap_box dimensions of at least 144×144 px, with 132 px as the absolute minimum. Require gaps of at least 24 px, critical controls inside the usable safe area, an anchor for every element, text that clears text_box edges and nine_slice margins on scalable elements. Check role states. Buttons require default, pressed and disabled. Add insufficient_currency for purchases, locked and claimed for collectibles, and selected for switches. Lists require default, loading and empty. Report violations as technical_blocker. Compare the manifest to the PNG. Invisible declared controls and undocumented visible controls block approval. Check the project's primary reference family and ui_kit.json tokens. Token violations are technical_blocker. A correctly placed ART_ placeholder with a brief in art_requests.json is acceptable. Check both PNG files and SHA-256 values against the manifest. Preserve accepted variants even if another one fails. Return retry_variant_ids only for failed variants and stable defect_id values.",
+        "prompt": "# Task/spec\n{{criteria}}\n\n# Concept round\n{{work}}\n\nReturn verdict, score, variant_reviews, retry_variant_ids, issues, must_fix and evidence_files.",
         "output_format": "json"
       }
     },
@@ -271,19 +271,19 @@
         "skills": [
           {
             "name": "modern-ui",
-            "path": "C:\\Users\\illia\\.codex\\skills\\modern-ui"
+            "path": "C:\\FlowAI-Resources\\skills\\modern-ui"
           }
         ],
         "reference_cache": {
           "mode": "sha256_once",
-          "source_dir": "C:\\Users\\illia\\Desktop\\UI_refs",
-          "manifest_path": "C:\\Users\\illia\\.codex\\skills\\modern-ui\\references\\reference-manifest.json",
-          "analysis_path": "C:\\Users\\illia\\.codex\\skills\\modern-ui\\references\\ui-reference-analysis.md",
+          "source_dir": "C:\\FlowAI-Resources\\UI_refs",
+          "manifest_path": "C:\\FlowAI-Resources\\skills\\modern-ui\\references\\reference-manifest.json",
+          "analysis_path": "C:\\FlowAI-Resources\\skills\\modern-ui\\references\\ui-reference-analysis.md",
           "library_sha256": "efb174469a315311007dda9aea6d8ee12c7bd8566ca0debbd1bf11178e10b6b4"
         },
         "prompt_source": "input",
         "enforce_project_outputs": true,
-        "instructions": "Поєднай лише вибрані variant IDs відповідно до note користувача. Працюй за тим самим контрактом, що й концепти: через Photoshop 2022 COM/JSX побудуй новий шаровий документ у tasks/<task-id>/synthesis/round-NNN/ і з нього експортуй екран S01.png, борд S01_board.png та S01_layout.json; дотримуй правила §2.2 (tap_box, safe area, anchor, живий текст із запасом, nine_slice, art-placeholder з ART_ і брифом в art_requests.json). Створи manifest. Поверни selection_note дослівно, щоб Synthesis QA міг перевірити кожну вказівку користувача. Стадію PSD Builder не починай — доведення документа до вимог §6 відбувається після затвердження.",
+        "instructions": "Combine only the selected variant IDs using the user's note. Follow the concept contract. Create a new layered document in tasks/<task-id>/synthesis/round-NNN/ through Photoshop 2022 COM/JSX. Export S01.png, S01_board.png and S01_layout.json. Apply section 2.2 to tap boxes, safe area, anchors, editable text with room for expansion, nine_slice and ART_ placeholders with briefs in art_requests.json. Create a manifest. Return selection_note verbatim for Synthesis QA to check each user instruction. Wait for approval before PSD Builder finalizes the document under section 6.",
         "output_format": "json",
         "output_schema": {
           "candidate_path": "string",
@@ -311,18 +311,18 @@
         "skills": [
           {
             "name": "modern-ui",
-            "path": "C:\\Users\\illia\\.codex\\skills\\modern-ui"
+            "path": "C:\\FlowAI-Resources\\skills\\modern-ui"
           }
         ],
         "reference_cache": {
           "mode": "sha256_once",
-          "source_dir": "C:\\Users\\illia\\Desktop\\UI_refs",
-          "manifest_path": "C:\\Users\\illia\\.codex\\skills\\modern-ui\\references\\reference-manifest.json",
-          "analysis_path": "C:\\Users\\illia\\.codex\\skills\\modern-ui\\references\\ui-reference-analysis.md",
+          "source_dir": "C:\\FlowAI-Resources\\UI_refs",
+          "manifest_path": "C:\\FlowAI-Resources\\skills\\modern-ui\\references\\reference-manifest.json",
+          "analysis_path": "C:\\FlowAI-Resources\\skills\\modern-ui\\references\\ui-reference-analysis.md",
           "library_sha256": "efb174469a315311007dda9aea6d8ee12c7bd8566ca0debbd1bf11178e10b6b4"
         },
         "criteria_node": "variant-result",
-        "instructions": "Перевір, що Synthesis реалізує note і вибрані напрями, не втрачаючи функціональних вимог task. Звір числа за S01_layout.json тими самими правилами, що й Concept QA (tap_box, safe area, anchor, states за роллю, text_box, nine_slice); порушення — technical_blocker. Поверни stable defect_id.",
+        "instructions": "Check that synthesis implements the user's note and selected directions while preserving every functional requirement. Validate S01_layout.json using the Concept QA rules for tap_box, safe area, anchors, role-specific states, text_box and nine_slice. Report violations as technical_blocker and return stable defect_id values.",
         "output_format": "json"
       }
     },
@@ -360,20 +360,20 @@
         "skills": [
           {
             "name": "modern-ui",
-            "path": "C:\\Users\\illia\\.codex\\skills\\modern-ui"
+            "path": "C:\\FlowAI-Resources\\skills\\modern-ui"
           }
         ],
         "reference_cache": {
           "mode": "sha256_once",
-          "source_dir": "C:\\Users\\illia\\Desktop\\UI_refs",
-          "manifest_path": "C:\\Users\\illia\\.codex\\skills\\modern-ui\\references\\reference-manifest.json",
-          "analysis_path": "C:\\Users\\illia\\.codex\\skills\\modern-ui\\references\\ui-reference-analysis.md",
+          "source_dir": "C:\\FlowAI-Resources\\UI_refs",
+          "manifest_path": "C:\\FlowAI-Resources\\skills\\modern-ui\\references\\reference-manifest.json",
+          "analysis_path": "C:\\FlowAI-Resources\\skills\\modern-ui\\references\\ui-reference-analysis.md",
           "library_sha256": "efb174469a315311007dda9aea6d8ee12c7bd8566ca0debbd1bf11178e10b6b4"
         },
         "prompt_source": "input",
         "photoshop_required": true,
         "enforce_project_outputs": true,
-        "instructions": "Не малюй екран заново: відкрий psd_path затвердженого варіанта — той самий документ, з якого експортовано затверджений PNG, — і доведи його до вимог §6 через Photoshop 2022 COM/JSX. Створи groups Background, Frame, Header, Content, Controls, Icons, Text, States і Layer Comps. Text, buttons, panels, icons і states редаговані; текст існує тільки живими текстовими шарами і ніколи не запечений у растр контролу. Складні art/texture — окремі растрові Smart Objects; art-placeholder шари підписані ART_ і відповідають art_requests.json. Масштабовані панелі та кнопки мають однорідний центр, придатний для 9-slice, а margins записані в layout manifest. Віднови прихований фон під відокремленими елементами. Composite має збігатися із затвердженим V0N.png (не бордом). Створи state PNG exports, онови layout manifest і manifest. Runtime JSX лише в .flowai/runtime/. Поверни candidate_path PSD.",
+        "instructions": "Open the approved variant's psd_path, the source document for the approved PNG. Refine that document in Photoshop 2022 COM/JSX under section 6 without redrawing the screen. Add Background, Frame, Header, Content, Controls, Icons, Text and States groups and create Layer Comps. Keep text, buttons, panels, icons and states editable. Keep all text on live type layers, separate from rasterized controls. Store complex artwork and textures in separate raster Smart Objects. Match ART_ placeholders to art_requests.json. Provide uniform centers suitable for nine-slice scaling on panels and buttons and record margins in the layout manifest. Restore hidden background under separated elements. Match the composite to the approved full-screen PNG, excluding its presentation board. Export state PNGs and update both manifests. Keep runtime JSX under .flowai/runtime/. Return the PSD candidate_path.",
         "output_format": "json",
         "output_schema": {
           "candidate_path": "tasks/task-id/psd/screen.psd",
@@ -402,19 +402,19 @@
         "skills": [
           {
             "name": "modern-ui",
-            "path": "C:\\Users\\illia\\.codex\\skills\\modern-ui"
+            "path": "C:\\FlowAI-Resources\\skills\\modern-ui"
           }
         ],
         "reference_cache": {
           "mode": "sha256_once",
-          "source_dir": "C:\\Users\\illia\\Desktop\\UI_refs",
-          "manifest_path": "C:\\Users\\illia\\.codex\\skills\\modern-ui\\references\\reference-manifest.json",
-          "analysis_path": "C:\\Users\\illia\\.codex\\skills\\modern-ui\\references\\ui-reference-analysis.md",
+          "source_dir": "C:\\FlowAI-Resources\\UI_refs",
+          "manifest_path": "C:\\FlowAI-Resources\\skills\\modern-ui\\references\\reference-manifest.json",
+          "analysis_path": "C:\\FlowAI-Resources\\skills\\modern-ui\\references\\ui-reference-analysis.md",
           "library_sha256": "efb174469a315311007dda9aea6d8ee12c7bd8566ca0debbd1bf11178e10b6b4"
         },
         "criteria_node": "ui-tasks",
-        "instructions": "Blocking checklist: PSD відкривається; canvas/profile правильні (1080×1920, якщо spec не каже іншого); groups, editable text і Layer Comps існують; увесь текст — живі текстові шари, не растр; ART_-шари відповідають art_requests.json; масштабовані елементи мають однорідний центр і записані nine_slice margins; немає broken links; усі states/exports/manifest на місці; layout manifest оновлений і збігається з документом; composite збігається із затвердженим V0N.png — борд у порівнянні не бере участі. Порушення правил §2.2 — technical_blocker. Відділяй visual_preference від visual_mismatch, technical_blocker і missing_requirement. Використовуй stable defect_id.",
-        "prompt": "# Task/spec\n{{criteria}}\n\n# PSD package and Photoshop validation\n{{work}}\n\nПоверни повну QA schema.",
+        "instructions": "Block approval unless the PSD opens, the canvas and profile match the spec (1080×1920 by default), all required groups, live type layers and Layer Comps exist, ART_ layers match art_requests.json, scalable elements have uniform centers and recorded nine_slice margins, and all links resolve. Verify states, exports and manifests. Check the updated layout manifest against the document. Compare the composite with the approved screen PNG, excluding the board. Classify violations of section 2.2 as technical_blocker. Distinguish visual_preference, visual_mismatch, technical_blocker and missing_requirement. Use a stable defect_id.",
+        "prompt": "# Task/spec\n{{criteria}}\n\n# PSD package and Photoshop validation\n{{work}}\n\nReturn the full QA schema.",
         "output_format": "json"
       }
     },
@@ -460,8 +460,8 @@
         "project_profile_path": "learnings/ui_project_profile.md",
         "skill_proposals_path": "learnings/skill-proposals",
         "report_path": "learnings/ui-curator-report.md",
-        "instructions": "Аналізуй QA і рішення користувача. Не змінюй глобальний modern-ui. Локальні правила проєкту мають бути конкретними й не суперечити останньому рішенню користувача. Для глобального skill створюй лише diff-пропозицію, яку ще має підтвердити користувач.",
-        "prompt": "# Flow protocol\n{{protocol_path}}\n\nОнови висновки локального UI profile і підготуй лише доречні skill proposals."
+        "instructions": "Analyze QA findings and user decisions. Leave the global modern-ui skill unchanged. Keep local project rules specific and consistent with the user's latest decisions. For global skill changes, prepare a proposed diff for user approval.",
+        "prompt": "# Flow activity log\n{{protocol_path}}\n\nUpdate the local UI profile conclusions and prepare only relevant skill proposals."
       }
     }
   ],
@@ -475,7 +475,7 @@
       "target_variable": "entry_prompt",
       "condition": "",
       "transform": "",
-      "label": "одноразовий brief",
+      "label": "one-time brief",
       "control_points": []
     },
     {
@@ -487,7 +487,7 @@
       "target_variable": "attachments",
       "condition": "",
       "transform": "",
-      "label": "референси",
+      "label": "references",
       "control_points": [
         {
           "x": -1130,
@@ -520,7 +520,7 @@
       "target_variable": "ui_plan",
       "condition": "",
       "transform": "",
-      "label": "план для редагування",
+      "label": "plan for editing",
       "control_points": [
         {
           "x": -850,
@@ -541,7 +541,7 @@
       "target_variable": "review",
       "condition": "",
       "transform": "",
-      "label": "QA плану",
+      "label": "plan QA",
       "control_points": []
     },
     {
@@ -553,7 +553,7 @@
       "target_variable": "entry_prompt",
       "condition": "",
       "transform": "",
-      "label": "уточнити план",
+      "label": "refine plan",
       "control_points": [
         {
           "x": -420,
@@ -586,7 +586,7 @@
       "target_variable": "prompt",
       "condition": "",
       "transform": "",
-      "label": "поточний screen task",
+      "label": "current screen task",
       "control_points": []
     },
     {
@@ -664,7 +664,7 @@
       "target_variable": "prompt",
       "condition": "",
       "transform": "",
-      "label": "лише failed variants",
+      "label": "failed variants only",
       "control_points": [
         {
           "x": 690,
@@ -685,7 +685,7 @@
       "target_variable": "prompt",
       "condition": "source.data.selection_mode == 'single'",
       "transform": "",
-      "label": "один варіант",
+      "label": "single variant",
       "control_points": []
     },
     {
@@ -697,7 +697,7 @@
       "target_variable": "prompt",
       "condition": "source.data.selection_mode == 'multiple'",
       "transform": "",
-      "label": "поєднати вибрані",
+      "label": "combine selected variants",
       "control_points": [
         {
           "x": 830,
@@ -730,7 +730,7 @@
       "target_variable": "work",
       "condition": "",
       "transform": "",
-      "label": "PNG для огляду",
+      "label": "PNG for review",
       "control_points": [
         {
           "x": 920,
@@ -763,7 +763,7 @@
       "target_variable": "prompt",
       "condition": "",
       "transform": "",
-      "label": "правки synthesis",
+      "label": "revise synthesis",
       "control_points": [
         {
           "x": 1370,
@@ -784,7 +784,7 @@
       "target_variable": "prompt",
       "condition": "",
       "transform": "",
-      "label": "затверджений synthesis",
+      "label": "approved synthesis",
       "control_points": [
         {
           "x": 1470,
@@ -850,7 +850,7 @@
       "target_variable": "prompt",
       "condition": "",
       "transform": "",
-      "label": "виправити PSD",
+      "label": "revise PSD",
       "control_points": [
         {
           "x": 1660,
@@ -871,7 +871,7 @@
       "target_variable": "task_transition",
       "condition": "",
       "transform": "",
-      "label": "наступний task",
+      "label": "next task",
       "control_points": [
         {
           "x": 1770,

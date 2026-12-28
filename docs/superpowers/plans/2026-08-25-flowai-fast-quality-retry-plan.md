@@ -1,140 +1,140 @@
-# План прискорення FlowAI та стабілізації якості повторних ітерацій
+# Plan to speed up FlowAI and stabilize retry quality
 
-**Дата:** 2026-08-25  
-**Статус:** реалізовано 2026-08-25  
-**Проєкт:** `C:\Users\illia\Documents\DDA PF\FlowAI`  
-**Цільовий Flow:** `!_projects/ai-flow-20260821-162833/ai-flow-20260821-162833.flowai.json`
+**Date** August 25, 2026
+**Status** Implemented on August 25, 2026
+**Project** `C:\dev\FlowAI`
+**Target Flow** `!_projects/ai-flow-20260821-162833/ai-flow-20260821-162833.flowai.json`
 
-## 1. Мета документа
+## 1. Purpose
 
-Цей план описує виправлення очевидних системних проблем, через які Flow витрачає десятки хвилин на нескладну ітерацію, повторює вже виконану роботу, не підвищує оцінку QA, показує користувачу неоднозначний стан і може втрачати прогрес Tasks після STOP.
+This plan addresses systemic problems that make a simple iteration take tens of minutes. They lead to repeated work, stagnant QA scores, unclear run status and lost task progress after STOP.
 
-План є самодостатнім: для кожного пункту наведено проблему, її причину, потрібну зміну, алгоритм, тести та критерій готовності. Реалізація не повинна зменшувати якість QA, вводити часовий ліміт для Executor або видаляти наявні результати.
+Each section describes the problem, cause, proposed change, algorithm, tests and acceptance criteria. Preserve QA quality and existing results. Keep Executor free of a fixed time limit.
 
-## 2. Підтверджені симптоми
+## 2. Confirmed symptoms
 
-1. У Task 2 оцінки QA змінювалися `82 → 86 → 1`, хоча остання відповідь мала `verdict=true` і порожній `must_fix`. Це не реальне падіння якості, а невалідна відповідь QA, яку рушій прийняв без перевірки.
-2. Для E21 QA вже підтвердив правильність cutout, тіні, padding, registration і confinement, але повторна ітерація знову оптимізувала shadow mask замість виправлення clean plate.
-3. Скрипт `tools/lock_e21_retry_shadow_mask.py` запускав до 12 000 важких ітерацій без ранньої зупинки та записував результат лише наприкінці.
-4. Візуально активним був Executor. Попередня діагностика помилково назвала Optimizer через застарілий checkpoint, який не відображав поточну активну ноду.
-5. Один Executor-thread використовувався між різними Tasks. Контекст виріс приблизно до 181 тисячі токенів, тому навіть проста операція читання могла тривати понад хвилину.
-6. Prompt Reviewer повторно обробляв уже сформовані технічні завдання й отримував великий опис усього Flow.
-7. QA щоразу повторював детерміновані перевірки SHA, manifest, статусів і структури файлів замість використання перевіреного пакета та кешу за hash.
-8. Result TRUE, engine checkpoint і предметний `progress.json` існують як кілька джерел стану. Через це наступний Task може бачити застарілий статус і блокувати себе.
-9. Старий Flow не має структурованих `issues/defect_id` і потрібного retry guard, тому той самий дефект із трохи іншими словами не розпізнається як повторення.
-10. STOP перериває виконання, але активна нода вже може бути вилучена з черги; після очищення checkpoint Tasks не відновлюються коректно.
-11. У папці однієї позиції накопичилися десятки кандидатів і retry-файлів без чіткого `current`-покажчика, що збільшує сканування та ризик вибрати застарілий артефакт.
-12. `_generated_files` визначаються за шляхами, знайденими у вхідних даних, тому джерела, вкладення й навіть `SKILL.md` можуть помилково відображатися як створені результати.
+1. QA scores for Task 2 went from `82 → 86 → 1` despite the last response containing `verdict=true` and an empty `must_fix`. The engine accepted a malformed QA response, creating the appearance of a quality drop.
+2. For E21, QA had approved the cutout, shadow, padding, registration and confinement. The retry still optimized the shadow mask while leaving the clean plate defect unresolved.
+3. `tools/lock_e21_retry_shadow_mask.py` ran up to 12,000 expensive iterations without early stopping and saved its result only at the end.
+4. Executor was active on screen. An earlier diagnosis incorrectly identified Optimizer because a stale checkpoint no longer reflected the current node.
+5. Several tasks shared one Executor thread. Its context grew to about 181,000 tokens, making even a simple read take over a minute.
+6. Prompt Reviewer reprocessed completed technical specifications and received a lengthy description of the entire Flow.
+7. QA reran deterministic checks of SHA values, manifests, status and file structure on every pass. It lacked a verified evidence packet and a hash-based cache.
+8. Result TRUE, the engine checkpoint and the project's `progress.json` each record state. An outdated status in one source can block the next task.
+9. The old Flow lacks structured `issues/defect_id` fields and a retry guard. Minor wording changes can disguise a recurring defect.
+10. STOP can interrupt work after the engine removes the active node from the queue. Clearing the checkpoint then prevents reliable recovery.
+11. Dozens of candidates and retries accumulated in a single position directory without a clear `current` pointer. This slowed scans and increased the risk of using stale artifacts.
+12. FlowAI infers `_generated_files` from paths in the inputs. Sources, attachments and even `SKILL.md` can appear as generated output.
 
-## 3. Обмеження реалізації
+## 3. Implementation constraints
 
-- Не додавати жорсткий часовий ліміт для Executor. Керування має відбуватися через ліміт операцій, convergence і контроль прогресу.
-- Не пропускати обов’язкову візуальну перевірку QA.
-- Не дозволяти користувацький override технічних blocker-ів.
-- Не видаляти та не перезаписувати старі артефакти.
-- Не змінювати immutable source-файли завдання.
-- Усі нові runtime-файли створювати лише всередині теки відповідного проєкту.
-- Старі Flow мають продовжити відкриватися без обов’язкової ручної міграції.
-- Поточний проблемний Flow потрібно мігрувати явно, щоб виправлення запрацювали одразу.
+- Use operation budgets, convergence checks and progress tracking to control Executor. Avoid a fixed timeout.
+- Require visual QA.
+- Prevent user overrides of technical blockers.
+- Preserve old artifacts without overwriting them.
+- Keep the task's immutable source files intact.
+- Create all new runtime files within the corresponding project directory.
+- Keep older Flows loadable without manual migration.
+- Explicitly migrate the affected Flow to activate the fixes immediately.
 
-## 4. Цільова модель циклу
+## 4. Target execution cycle
 
 ```text
 Task contract
     ↓
-Executor виконує лише failed checks
+Executor addresses only failed checks
     ↓
 Deterministic QA packet
     ↓
 Visual QA
     ↓
 Result
-    ├─ TRUE  → атомарний transition receipt → наступний Task
+    ├─ TRUE  → atomic transition receipt → next task
     └─ FALSE → retry contract
-                 ├─ новий дефект → цільовий retry
-                 ├─ повтор №2 / regression → Pause · Attention
-                 └─ системна помилка → Optimizer proposal, без запису файлів
+                 ├─ new defect → targeted retry
+                 ├─ second occurrence or regression → Pause · Attention
+                 └─ system error → Optimizer proposal without file writes
 ```
 
-Ключове правило: результат попередньої перевірки не є загальним текстовим коментарем. Він стає машинозчитуваним контрактом, який точно визначає, що дозволено змінювати, що вже пройшло перевірку і які hashes мають залишитися незмінними.
+**Core rule.** Convert the previous review into a machine-readable contract. Specify exactly which changes are allowed, which checks have passed and which hashes must remain unchanged.
 
 ---
 
-# Етап 0. Зафіксувати поточний стан і забезпечити відновлення
+# Stage 0. Capture the current state and make it recoverable
 
-## 0.1. Створити незмінний діагностичний snapshot проблемного запуску
+## 0.1. Capture an immutable diagnostic snapshot of the affected run
 
-**Проблема, яку вирішує:** під час виправлення коду можна втратити точні докази помилок або помилково оцінити нову поведінку за вже зміненими файлами.
+**Problem.** Changes during debugging can obscure evidence or lead to evaluating new behavior against modified files.
 
-**Причина:** поточні журнали, checkpoint та артефакти продовжують змінюватися між запусками, а частина стану існує лише в останньому run log.
+**Cause.** Logs, checkpoints and artifacts change between runs. Some state exists only in the latest run log.
 
-**Зміни:**
+**Changes**
 
-- Створити всередині теки проблемного проєкту `.flowai/runtime/diagnostics/<run-id>/`.
-- Записати туди manifest із шляхами та SHA-256 поточного flow-файлу, run log, checkpoint, task state, `progress.json`, QA-відповідей і поточних E21-артефактів.
-- Не копіювати великі файли без потреби: для незмінних артефактів достатньо path, size, mtime і SHA-256.
-- Позначити snapshot як read-only логічно через manifest, без зміни прав користувацьких файлів.
+- Create `.flowai/runtime/diagnostics/<run-id>/` under the affected project.
+- Record paths and SHA-256 values for the current Flow file, run log, checkpoint, task state, `progress.json`, QA responses and current E21 artifacts in a manifest.
+- Avoid unnecessary copies of large files. Path, size, modification time and SHA-256 suffice for immutable artifacts.
+- Mark the snapshot as read-only in the manifest. Preserve the permissions of user files.
 
-**Файли реалізації:** новий модуль на зразок `flowai/diagnostics.py`, інтеграція в recovery/diagnostic command.
+**Implementation.** Add a module such as `flowai/diagnostics.py` and integrate it into the recovery or diagnostics command.
 
-**Тести:**
+**Tests**
 
-- Snapshot містить усі обов’язкові посилання та hashes.
-- Повторне створення не перезаписує попередній snapshot.
-- Жоден файл не створюється поза workspace проєкту.
+- Verify that the snapshot includes all required references and hashes.
+- Recreating a snapshot leaves earlier ones intact.
+- Every new file stays within the project workspace.
 
-**Критерій готовності:** стан запуску `20260825-104146-478698` можна однозначно відтворити для тестів, не покладаючись на поточний UI.
+**Acceptance.** Tests can reproduce run `20260825-104146-478698` unambiguously without relying on current UI state.
 
-## 0.2. Додати recovery активного Task зі старого run log
+## 0.2. Recover an active task from a legacy run log
 
-**Проблема, яку вирішує:** після STOP користувач бачить, що раніше виконані Tasks або активний Task втрачено, хоча файли залишилися на диску.
+**Problem.** After STOP, completed or active tasks appear lost although the files remain on disk.
 
-**Причина:** checkpoint міг бути очищений, а активна нода вже вилучена з черги перед збереженням.
+**Cause.** The checkpoint may have been cleared after removing the active node from the queue.
 
-**Зміни:**
+**Changes**
 
-- Додати команду/дію `Recover progress from last run`.
-- Відновлювати завершені Tasks із підтверджених Result receipts.
-- Відновлювати останній незавершений Task у стані `pending` або `paused`, а не позначати його виконаним.
-- Не запускати відновлений Task автоматично; спочатку показувати користувачу summary.
-- Зберігати recovery checkpoint у `.flowai/runtime/checkpoints/`.
+- Add a `Recover progress from last run` action.
+- Recover completed tasks from confirmed Result receipts.
+- Mark the last unfinished task as `pending` or `paused`. Leave it incomplete.
+- Show the user a summary before resuming. Require manual startup.
+- Save the recovery checkpoint under `.flowai/runtime/checkpoints/`.
 
-**Алгоритм:**
+**Algorithm**
 
-1. Знайти останній run log поточного flow/project pair.
-2. Програти події до останньої валідної завершеної ноди.
-3. Перевірити Result receipts та hashes артефактів.
-4. Побудувати task state.
-5. Поставити перервану ноду назад у чергу з її останніми валідними inputs.
+1. Find the latest run log for this Flow and project pair.
+2. Replay events through the last valid completed node.
+3. Verify Result receipts and artifact hashes.
+4. Reconstruct task state.
+5. Requeue the interrupted node with its last valid inputs.
 
-**Тести:** відновлення після STOP на Executor, QA, Result і між Tasks; пошкоджений run log не має перезаписувати чинний checkpoint.
+**Tests.** Recover after STOP at Executor, QA, Result and between tasks. A corrupt log must leave the existing checkpoint intact.
 
-**Критерій готовності:** проблемний проєкт відновлює Tasks 1–2 як завершені, а Task 3/E21 — як незавершений і готовий до продовження.
+**Acceptance.** The affected project restores Tasks 1 and 2 as complete and Task 3/E21 as unfinished and ready to resume.
 
 ---
 
-# Етап 1. Зробити QA-оцінку достовірною
+# Stage 1. Make QA scores reliable
 
-## 1.1. Ввести строгий контракт відповіді Task Reviewer
+## 1.1. Define a strict response contract for Task Reviewer
 
-**Проблема, яку вирішує:** QA може повернути `verdict=true` та `score=1`, а Flow приймає це як успіх. Через це користувач бачить абсурдне падіння оцінки й не розуміє, чи якість зросла.
+**Problem.** The Flow accepts `verdict=true` alongside `score=1` as a success. The resulting score drop makes quality changes hard to interpret.
 
-**Причина:** поточна схема допускає довільне число `score`, не описує шкалу 0–100, а рушій перевіряє фактично лише boolean `verdict`.
+**Cause.** The old schema allows arbitrary numeric `score` values without specifying a 0–100 scale. The engine essentially checks only the Boolean `verdict`.
 
-**Зміни:**
+**Changes**
 
-- Описати `score` як integer `0..100`.
-- Додати `pass_threshold`, стандартно 80, із можливістю конфігурації ноди.
-- `verdict=true` дозволений лише коли:
+- Define `score` as an integer in `0..100`.
+- Add `pass_threshold` with a default of 80 and make it configurable on the node.
+- Accept `verdict=true` only if all of these conditions hold.
   - `score >= pass_threshold`;
-  - немає blocking issues;
-  - `must_fix` порожній;
-  - усі обов’язкові checks мають PASS.
-- `verdict=false` повинен мати хоча б один issue або явну `system_error`.
-- Невідповідну відповідь один раз відправляти тій самій QA-моделі на schema correction без повторного аналізу файлів.
-- Якщо correction знову невалідний — не продовжувати Flow, перейти в `Pause · Attention` із причиною `invalid_qa_contract`.
+  - No blocking issues remain.
+  - `must_fix` is empty.
+  - All required checks have passed.
+- Require at least one issue or an explicit `system_error` for `verdict=false`.
+- Send an invalid response back to the same QA model once for schema correction without repeating file analysis.
+- If the correction is still invalid, enter `Pause · Attention` with reason `invalid_qa_contract` and suspend the Flow.
 
-**Цільовий формат:**
+**Response structure.** This example shows the fields. A rejection with no issues and no system error requires correction.
 
 ```json
 {
@@ -149,43 +149,43 @@ Result
 }
 ```
 
-**Файли реалізації:** `flowai/models.py`, Task Reviewer execution/validation у `flowai/engine.py`, UI Result/Stats.
+**Implementation.** Update `flowai/models.py`, Task Reviewer execution and validation in `flowai/engine.py` and the Result and Stats interfaces.
 
-**Тести:**
+**Tests**
 
-- TRUE + score 1 відхиляється.
-- TRUE + blocking issue відхиляється.
-- FALSE без issues відхиляється.
-- Score 80 із усіма PASS приймається.
-- Другий невалідний результат переводить Flow у Attention, не в TRUE.
+- Reject TRUE with score 1.
+- Reject TRUE with a blocking issue.
+- Reject FALSE without issues or a system error.
+- Accept score 80 with all checks passing.
+- A second invalid response puts the Flow in Attention.
 
-**Критерій готовності:** рушій фізично не може записати успішний QA verdict з оцінкою нижче порога.
+**Acceptance.** The engine cannot record a successful QA verdict below the threshold.
 
-## 1.2. Розділити оцінки за Task та спробами
+## 1.2. Separate scores by task and attempt
 
-**Проблема, яку вирішує:** оцінка іншого Task або старої спроби виглядає як поточна оцінка всього Flow; під час роботи Executor користувач очікує, що число вже мало змінитися.
+**Problem.** An older attempt or a different task can appear to represent the current Flow score. The user may expect that number to change while Executor is working.
 
-**Причина:** UI показує останнє відоме число без чіткої прив’язки до task_id, attempt_id та моменту QA.
+**Cause.** The UI shows the last known number without identifying the task, attempt or review time.
 
-**Зміни:**
+**Changes**
 
-- Зберігати `task_id`, `attempt_id`, `qa_run_id`, `evaluated_artifact_hash` біля кожної оцінки.
-- У header та Stats показувати: `Остання оцінка QA для Task E21: 45`.
-- Поки Executor змінив артефакт, але QA ще його не перевірив, показувати `Очікує повторної перевірки`, а не старе число як актуальне.
-- Історію будувати окремо для кожного Task: `45 → pending → 68`.
-- Заборонити порівнювати score різних Tasks як ітерації одного результату.
+- Record `task_id`, `attempt_id`, `qa_run_id` and `evaluated_artifact_hash` with each score.
+- Show `Last QA score for task E21: 45` in the header and Stats.
+- When Executor changes an artifact, show `Awaiting recheck` until QA evaluates the new version.
+- Keep separate histories per task, such as `45 → pending → 68`.
+- Avoid treating scores from different tasks as successive attempts at one result.
 
-**Тести:** Task 1 score 100 не потрапляє в графік Task 2; новий hash автоматично робить старий score stale.
+**Tests.** A score of 100 on Task 1 stays out of Task 2's chart. A new hash marks the previous score as stale.
 
-**Критерій готовності:** користувач завжди бачить, який саме Task, attempt і hash отримав показану оцінку.
+**Acceptance.** The UI identifies the task, attempt and hash associated with each score.
 
-## 1.3. Додати структуровані QA issues зі стабільним `defect_id`
+## 1.3. Add structured QA issues with a stable `defect_id`
 
-**Проблема, яку вирішує:** однаковий дефект, сформульований іншими словами, сприймається як новий, тому Flow може робити третю, четверту й наступні автоматичні спроби.
+**Problem.** Rephrasing a defect can make it appear new, allowing a third, fourth or later automatic attempt.
 
-**Причина:** старий Flow повертає переважно `reason/must_fix`, а fallback ID обчислюється з повного тексту.
+**Cause.** The legacy Flow mainly returns `reason/must_fix`. The fallback ID uses the entire text.
 
-**Зміни:** кожний issue має містити:
+**Changes.** Each issue contains the following fields.
 
 ```json
 {
@@ -201,25 +201,25 @@ Result
 }
 ```
 
-- `defect_id` будується з нормалізованих category, rule_id, logical element/region, а не з prose.
-- Опис може змінюватися без зміни identity дефекту.
-- Для старих reviewer schemas рушій додає compatibility normalization.
+- Compute `defect_id` from the normalized category, rule ID and logical element or region. Exclude free-form text.
+- Allow descriptions to change without affecting defect identity.
+- Normalize legacy reviewer schemas for compatibility.
 
-**Тести:** два формулювання одного seam дають той самий ID; seam і ghost fragment мають різні ID.
+**Tests.** Two descriptions of one seam yield the same ID. A seam and a ghost fragment get different IDs.
 
-**Критерій готовності:** повтор дефекту на другій послідовній перевірці гарантовано розпізнається незалежно від формулювання QA.
+**Acceptance.** A defect recurring on the next check is detected regardless of QA wording.
 
 ---
 
-# Етап 2. Виправляти лише те, що не пройшло перевірку
+# Stage 2. Fix only what failed review
 
-## 2.1. Створити `retry_contract.json`
+## 2.1. Create `retry_contract.json`
 
-**Проблема, яку вирішує:** Executor витрачає час на тінь, яка вже пройшла QA, тоді як реальний дефект clean plate залишається без змін.
+**Problem.** Executor spends time on an approved shadow while leaving the actual clean plate defect unchanged.
 
-**Причина:** текстові рекомендації QA змішують контекст, passed checks і must-fix; агент сам вирішує, яку частину оптимізувати.
+**Cause.** Written QA recommendations combine background information, passed checks and required fixes. The agent chooses which part to optimize.
 
-**Зміни:** після кожного FALSE рушій створює контракт у теці поточної спроби:
+**Changes.** After each FALSE, the engine writes a contract in the current attempt directory.
 
 ```json
 {
@@ -236,120 +236,120 @@ Result
 }
 ```
 
-- Executor отримує контракт як основне завдання retry.
-- Файли protected PASS включаються з hash; зміна hash є regression до запуску QA.
-- Якщо fix справді потребує зміни protected компонента, QA або користувач повинен явно зняти захист і пояснити залежність.
+- Make this contract the primary retry assignment for Executor.
+- Include hashes for protected files that passed. Flag changes to those hashes as regressions before QA.
+- If a repair genuinely requires modifying a protected component, require explicit approval from QA or the user and an explanation of the dependency.
 
-**Файли реалізації:** нова модель `RetryContract`, генерація після Task Reviewer, передавання Executor.
+**Implementation.** Add a `RetryContract` model, generate it after Task Reviewer and pass it to Executor.
 
-**Тести:** E21 retry дозволяє зміну clean plate і блокує зміну cutout/shadow; accepted hashes залишаються незмінними.
+**Tests.** An E21 retry may modify the clean plate while protecting the cutout and shadow. Approved hashes remain unchanged.
 
-**Критерій готовності:** повторна ітерація E21 не запускає shadow-mask fitting і змінює лише файли/регіони, пов’язані з невдалим clean plate.
+**Acceptance.** E21 retries skip shadow-mask fitting and touch only files and regions related to the failed clean plate.
 
-## 2.2. Додати objective guard перед запуском інструментів
+## 2.2. Verify the objective before running a tool
 
-**Проблема, яку вирішує:** навіть за правильного промпту агент може написати дорогий скрипт, оптимізаційна ціль якого не збігається з QA-дефектом.
+**Problem.** Even with a correct prompt, the agent can write an expensive script whose objective is unrelated to the reported defect.
 
-**Причина:** зараз немає машинної перевірки зв’язку між командою/вихідним файлом і `failed_checks`.
+**Cause.** No automated check links the command or output file to `failed_checks`.
 
-**Зміни:**
+**Changes**
 
-- Перед виконанням локального скрипта Executor реєструє короткий `operation_intent`: target check, input files, output files, metric, max operations.
-- Рушій відхиляє intent, якщо output входить до immutable/protected files або target check уже PASS.
-- Для довгих оптимізаційних скриптів обов’язкові progress protocol та best-candidate checkpoint.
-- Відхилений intent не рахується повною спробою; агент отримує точне пояснення порушення контракту.
+- Before running a local script, Executor registers a short `operation_intent` specifying the target check, input files, output files, metric and maximum operation count.
+- The engine rejects the intent when an output is immutable or protected, or when the target check has already passed.
+- Require progress reports and a checkpoint of the best candidate for long-running optimization scripts.
+- Explain the specific contract violation to the agent without charging a rejected intent as a full attempt.
 
-**Тести:** intent для shadow при failed clean_plate відхиляється; intent для clean plate patch приймається.
+**Tests.** Reject a shadow operation when only clean_plate failed. Accept an operation that patches the clean plate.
 
-**Критерій готовності:** дорога операція не може стартувати, якщо вона не спрямована на активний failed check.
+**Acceptance.** Every expensive operation must target an active failed check.
 
-## 2.3. Виявляти regression до повторного QA
+## 2.3. Detect regressions before repeating QA
 
-**Проблема, яку вирішує:** Executor може погіршити вже прийняту частину, після чого QA витрачає повний цикл лише для виявлення очевидної регресії.
+**Problem.** Executor may degrade an approved component. QA then spends an entire cycle rediscovering an obvious regression.
 
-**Причина:** hashes passed-артефактів не перевіряються між спробами.
+**Cause.** Hashes of approved artifacts go unchecked between attempts.
 
-**Зміни:** після Executor порівнювати `immutable_hashes` і детерміновані checks із retry contract. При зміні:
+**Changes.** After Executor finishes, compare `immutable_hashes` and the deterministic checks against the retry contract. Handle any discrepancy as follows.
 
-- не запускати дорогий Visual QA;
-- зберегти файли спроби;
-- позначити `regression_detected`;
-- на першому випадку повернути Executor точний diff;
-- на повторному — `Pause · Attention`.
+- Skip the expensive visual review.
+- Save the attempted files.
+- Record `regression_detected`.
+- On the first occurrence, send Executor the exact diff.
+- On recurrence, enter `Pause · Attention`.
 
-**Тести:** зміна одного байта accepted shadow виявляється; зміна дозволеного clean plate не блокується.
+**Tests.** Detect a one-byte change in an approved shadow and allow authorized clean plate edits.
 
-**Критерій готовності:** QA не витрачає час на повторну повну перевірку, якщо protected artifact уже порушений.
+**Acceptance.** A damaged protected artifact is caught before another full QA pass.
 
 ---
 
-# Етап 3. Прибрати неконтрольовані тривалі обчислення без wall-clock timeout
+# Stage 3. Control long computations without a wall-clock timeout
 
-## 3.1. Запровадити operation budget і convergence policy
+## 3.1. Introduce an operation budget and convergence policy
 
-**Проблема, яку вирішує:** нескладна задача працює 30–40 хвилин через 12 000 важких ітерацій без ранньої зупинки.
+**Problem.** A simple task takes 30–40 minutes because the script runs 12,000 expensive iterations with no early stopping.
 
-**Причина:** цикл має фіксовану велику кількість ітерацій, не зупиняється при відсутності покращення і не враховує, чи достатній результат уже отримано.
+**Cause.** A large fixed iteration count keeps the loop running after progress stalls or the target is met.
 
-**Зміни:**
+**Changes**
 
-- Не вводити обмеження у хвилинах.
-- Для ітеративної операції вимагати:
-  - `max_iterations` або `max_evaluations`;
+- Avoid a time limit in minutes.
+- Require the following parameters for iterative work.
+  - `max_iterations` or `max_evaluations`
   - `target_metric`;
   - `acceptable_threshold`;
   - `no_improvement_patience`;
   - `min_delta`;
   - `checkpoint_every`;
   - `cancel_token`.
-- При досягненні threshold завершуватися одразу.
-- При відсутності meaningful improvement зупиняти поточний алгоритм і повертати best candidate.
-- Якщо best candidate не проходить acceptance check, переходити в Attention із варіантами зміни методу, а не автоматично запускати той самий brute force.
+- Finish as soon as the result reaches the threshold.
+- When meaningful improvement stops, end the current algorithm and return the best candidate.
+- If that candidate fails acceptance checks, enter Attention and offer a change of method. Avoid repeating the same exhaustive search automatically.
 
-**Тести:** synthetic optimizer з plateau припиняється після patience; target metric завершує цикл раніше max iterations; cancel зберігає best candidate.
+**Tests.** A simulated optimizer stops on a plateau after the patience interval. Reaching the target ends the loop early. Cancellation preserves the best candidate.
 
-**Критерій готовності:** жодна локальна оптимізація не може виконати тисячі однакових безрезультатних ітерацій без checkpoint та повідомлення про прогрес.
+**Acceptance.** Every long optimization reports progress and saves checkpoints. Thousands of unproductive iterations cannot run silently.
 
-## 3.2. Записувати best candidate під час роботи
+## 3.2. Save the best candidate during execution
 
-**Проблема, яку вирішує:** STOP після 30 хвилин втрачає найкращий результат у пам’яті, бо файл записується лише після завершення циклу.
+**Problem.** Pressing STOP after 30 minutes loses the best in-memory result when the script writes only at the end.
 
-**Причина:** output commit відкладено до останнього рядка скрипта.
+**Cause.** The script defers saving until its last line.
 
-**Зміни:**
+**Changes**
 
-- Кожні N ітерацій атомарно оновлювати `best/current.json` і новий versioned candidate.
-- Записувати metric, iteration, hashes inputs, algorithm version.
-- Не перезаписувати accepted output.
-- При cancel завершувати дочірній процес і формувати `interrupted_operation.json` із останнім best candidate.
+- Every N iterations, atomically update `best/current.json` and save a new versioned candidate.
+- Record the metric, iteration, input hashes and algorithm version.
+- Preserve accepted outputs.
+- On cancellation, end the child process and write `interrupted_operation.json` referencing the latest best candidate.
 
-**Тести:** cancel у середині циклу залишає валідний PNG і manifest; частково записаний файл не стає current.
+**Tests.** Cancelling mid-loop leaves a valid PNG and manifest. A partially written file never becomes current.
 
-**Критерій готовності:** після STOP користувач не втрачає останній валідний кандидат і може продовжити з нього.
+**Acceptance.** After STOP, users can resume from the last valid candidate.
 
-## 3.3. Показувати реальний прогрес активної операції
+## 3.3. Show progress for the active operation
 
-**Проблема, яку вирішує:** UI показує лише `Executor працює`, тому користувач не знає, чи є прогрес, який скрипт запущено і чому він триває довго.
+**Problem.** The UI only says `Executor running`. Users cannot tell which script is active, why it takes so long or whether it is making progress.
 
-**Причина:** дочірній процес не надсилає структурованих progress events.
+**Cause.** The child process sends no structured progress events.
 
-**Зміни:** показувати node, task, operation, iteration/evaluations, best metric, last improvement, elapsed time та кнопку STOP. Якщо `no improvement` перевищив policy — показати `Pause · Attention`.
+**Changes.** Display the node, task, operation, iteration or evaluation count, best metric, last improvement, elapsed time and STOP button. Show `Pause · Attention` when the `no improvement` limit is exceeded.
 
-**Тести:** UI отримує monotonic progress events; stale checkpoint не замінює live active-node state.
+**Tests.** The UI receives monotonic progress updates. A stale checkpoint cannot replace the live active-node state.
 
-**Критерій готовності:** за 10–20 секунд користувач бачить, що саме робить Executor і чи покращується результат.
+**Acceptance.** Within 10–20 seconds, the user can see what Executor is doing and whether the result is improving.
 
 ---
 
-# Етап 4. Усунути дублювання й розсинхронізацію прогресу Tasks
+# Stage 4. Keep task progress in sync
 
-## 4.1. Зробити Result receipt єдиним авторитетним переходом
+## 4.1. Make the Result receipt authoritative for transitions
 
-**Проблема, яку вирішує:** Result уже дав TRUE, але наступний Executor читає старий `progress.json` і вважає попередній крок незавершеним.
+**Problem.** Even after Result returns TRUE, the next Executor reads a stale `progress.json` and treats the previous step as incomplete.
 
-**Причина:** engine checkpoint, Result і доменні metadata оновлюються незалежно та неатомарно.
+**Cause.** The engine checkpoint, Result and project metadata update independently without an atomic commit.
 
-**Зміни:** після успішного Result створювати `TaskTransitionReceipt`:
+**Changes.** Create a `TaskTransitionReceipt` after a successful Result.
 
 ```json
 {
@@ -366,270 +366,270 @@ Result
 }
 ```
 
-- Receipt записується атомарно у `.flowai/runtime/receipts/`.
-- Queue advance, task status і checkpoint commit виконуються однією транзакцією.
-- Для предметного `progress.json` використовується детермінований project transition adapter, а не агент.
-- Якщо adapter не застосувався, Task не переходить далі та показує технічну помилку; TRUE не губиться.
+- Write the receipt atomically under `.flowai/runtime/receipts/`.
+- Advance the queue, update the task status and commit the checkpoint in one transaction.
+- Use a deterministic project transition adapter to update the project's `progress.json`.
+- If the adapter fails, retain TRUE, keep the task in place and display a technical error.
 
-**Тести:** crash на кожному кроці транзакції; повторне застосування receipt є idempotent; next Task бачить завершений previous Task.
+**Tests.** Simulate a crash at each transaction step. Reapplying the receipt is idempotent. The next task sees the previous task as complete.
 
-**Критерій готовності:** після TRUE жодна нода не може побачити попередній Task як незавершений.
+**Acceptance.** Once TRUE is committed, every node sees the previous task as complete.
 
-## 4.2. Заборонити агентам самостійно змінювати статус проходження
+## 4.2. Keep progress status under engine control
 
-**Проблема, яку вирішує:** QA або Executor редагує `progress.json`, хоча це не його робота, і створює приховану розбіжність зі станом рушія.
+**Problem.** When QA or Executor edits `progress.json` directly, recorded status can silently diverge from engine state.
 
-**Причина:** предметні промпти компенсували відсутність engine-owned transition logic.
+**Cause.** Project prompts compensated for missing transition logic in the engine.
 
-**Зміни:**
+**Changes**
 
-- QA лише повертає verdict/evidence.
-- Executor лише створює task artifacts.
-- Result підтверджує перехід.
-- Engine/adapter оновлює status.
-- Вилучити з нодових інструкцій вимоги вручну міняти `order_status`, `progress` або `cut_order`.
-- Додати policy, що metadata status files недоступні для запису agent nodes.
+- QA returns a verdict and evidence.
+- Executor creates task artifacts.
+- Result confirms the transition.
+- The engine or adapter updates status.
+- Remove manual update requirements for `order_status`, `progress` and `cut_order` from node instructions.
+- Prevent agent nodes from writing status metadata files.
 
-**Тести:** QA/Executor attempt змінити state file блокується; adapter може змінити його після receipt.
+**Tests.** Block attempts by QA or Executor to write a state file. Allow the adapter to update it after a receipt.
 
-**Критерій готовності:** існує один чіткий власник кожного класу даних, а read-only QA не виконує bookkeeping.
+**Acceptance.** Each class of data has one owner. Read-only QA has no bookkeeping duties.
 
-## 4.3. Додати reconciliation під час відкриття Flow
+## 4.3. Reconcile state when opening a Flow
 
-**Проблема, яку вирішує:** після аварійного закриття checkpoint і domain manifest можуть містити різні останні стани.
+**Problem.** After an unexpected shutdown, the checkpoint and project manifest may disagree about the latest state.
 
-**Причина:** попередні версії не мали атомарної транзакції.
+**Cause.** Older versions lacked atomic transactions.
 
-**Зміни:** на startup порівнювати receipts, checkpoint та domain state. Валідний receipt має пріоритет. Автоматично застосовувати лише безпечний idempotent patch; неоднозначність переводити в Attention із preview змін.
+**Changes.** Compare receipts, checkpoints and project state at startup. Give valid receipts precedence. Apply only safe, idempotent patches automatically. Show a preview and enter Attention if anything is ambiguous.
 
-**Тести:** старий status + новий receipt; receipt без artifact; artifact hash mismatch.
+**Tests.** Cover an old status with a new receipt, a receipt without its artifact and a mismatched artifact hash.
 
-**Критерій готовності:** перезапуск або закриття між Result і наступним Task не втрачає підтверджений прогрес.
-
----
-
-# Етап 5. Реально гарантувати `read-only`
-
-## 5.1. Закріпити `deny_all` для read-only агентів
-
-**Проблема, яку вирішує:** нода з доступом `read-only` історично могла отримати auto-approval та створити/змінити файл.
-
-**Причина:** sandbox і approval mode є різними механізмами; одного тексту `Файли не змінюй` недостатньо.
-
-**Зміни:** зберегти й покрити regression-тестами поточне мапування `read-only → ApprovalMode.deny_all`. Writable режими повинні мати явне окреме мапування.
-
-**Тести:** direct shell write, patch, redirect, запуск скрипта, який пише файл, — відхиляються для read-only.
-
-**Критерій готовності:** жоден стандартний шлях SDK не дозволяє read-only ноді підтвердити запис.
-
-## 5.2. Додати post-run mutation audit
-
-**Проблема, яку вирішує:** запис може відбутися через зовнішній інструмент, MCP або неочікуваний побічний ефект, який sandbox не перехопив.
-
-**Причина:** контроль лише на рівні SDK не охоплює всі capability providers.
-
-**Зміни:**
-
-- Перед read-only нодою зняти lightweight snapshot workspace: path, size, mtime, hash для змінених/підозрілих файлів.
-- Після ноди зробити diff.
-- Не рахувати системні read-only access timestamps.
-- Якщо є mutation, позначити run як policy violation, зберегти diff і перейти в Attention.
-- Не видаляти зміни автоматично; показати користувачу файли та запропонувати відновлення з versioned backup.
-
-**Тести:** прихований запис через helper/MCP виявляється; звичайне читання не створює false positive.
-
-**Критерій готовності:** навіть обхід основного sandbox стає видимим і не може тихо вплинути на Flow.
-
-## 5.3. Розділити Optimizer proposal і застосування змін
-
-**Проблема, яку вирішує:** Optimizer може виглядати як нода, яка сама редагує робочі артефакти або нодові інструкції.
-
-**Причина:** structured recommendation і фактична filesystem mutation не розділені в UX та контракті.
-
-**Зміни:** Optimizer повертає лише typed diff/proposal. FlowAI застосовує дозволені config-зміни лише після натискання `Застосувати правки`. Task artifacts Optimizer не редагує ніколи.
-
-**Тести:** proposal не змінює flow JSON; apply створює backup і audit entry; reject не має side effects.
-
-**Критерій готовності:** користувач чітко бачить різницю між порадою Optimizer і реально застосованою зміною.
+**Acceptance.** Confirmed progress survives closing or restarting the app between Result and the next task.
 
 ---
 
-# Етап 6. Обмежити контекст кожним Task
+# Stage 5. Enforce `read-only` access
 
-## 6.1. Додати memory mode `task_thread`
+## 5.1. Require `deny_all` for read-only agents
 
-**Проблема, яку вирішує:** Executor накопичує контекст попередніх Tasks до 150–180 тисяч токенів, через що прості дії стають повільними й модель плутає старі вимоги з поточними.
+**Problem.** A node with `read-only` access could previously receive automatic approval to create or change a file.
 
-**Причина:** `memory: thread` прив’язаний лише до node_id і повторно використовується для всього Flow.
+**Cause.** Sandbox and approval modes are separate. A prompt saying `Do not modify files` is insufficient.
 
-**Зміни:**
+**Changes.** Preserve the `read-only → ApprovalMode.deny_all` mapping and add regression tests. Map writable modes separately and explicitly.
 
-- Новий ключ thread: `{flow_run_id}:{node_id}:{task_id}`.
-- Retry того самого Task використовує той самий thread.
-- Наступний Task отримує новий thread і компактний handoff: task contract, accepted receipts, relevant project profile.
-- Thread IDs та compact handoff зберігаються в checkpoint.
-- Старий `thread` режим лишається сумісним.
+**Tests.** Deny direct shell writes, patches, redirection and scripts that write files in read-only mode.
 
-**Тести:** два Tasks не ділять history; retry зберігає task context; restore після restart відкриває правильний task thread.
+**Acceptance.** A read-only node cannot authorize writes through any standard SDK path.
 
-**Критерій готовності:** контекст Executor не зростає лінійно з кількістю завершених Tasks.
+## 5.2. Audit changes after a run
 
-## 6.2. Додати керовану compaction за структурованими даними
+**Problem.** An external tool, MCP or an unexpected side effect can modify files outside the sandbox's checks.
 
-**Проблема, яку вирішує:** навіть один складний Task може накопичити великий контекст із повторними логами та описами файлів.
+**Cause.** SDK controls alone do not cover every provider of tools.
 
-**Причина:** у thread повторно передаються повні QA reports, manifests та списки файлів.
+**Changes**
 
-**Зміни:**
+- Before running a read-only node, capture paths, sizes and modification times. Hash changed or suspicious files.
+- Compare the workspace after execution.
+- Ignore access timestamps caused by normal reads.
+- On mutation, flag a policy violation, save the diff and enter Attention.
+- Show the changed files and offer restoration from a versioned backup. Leave changes in place pending the user's decision.
 
-- Ввести конфігурований soft threshold контексту, наприклад 80k tokens.
-- На threshold створювати structured summary, а не обрізати випадкові повідомлення.
-- Завжди зберігати поточні user corrections, task contract, retry contract, receipts і file hashes.
-- Великі логи передавати шляхом + релевантним excerpt, не повним текстом.
+**Tests.** Detect indirect writes through a helper or MCP without false positives from ordinary reads.
 
-**Тести:** після compaction пріоритет користувацьких правок не втрачається; old irrelevant Task data відсутні.
+**Acceptance.** Unexpected changes remain visible even if the main sandbox misses them.
 
-**Критерій готовності:** типова retry-ітерація отримує компактний контекст і не перечитує всю історію Flow.
+## 5.3. Separate Optimizer proposals from applying edits
 
----
+**Problem.** Optimizer can appear to edit working artifacts or node instructions on its own.
 
-# Етап 7. Не повторювати зайвий Prompt Reviewer
+**Cause.** The UI and contract blur the distinction between a structured recommendation and a write to disk.
 
-## 7.1. Кешувати підготовлений prompt за task contract hash
+**Changes.** Optimizer returns only a typed diff or proposal. FlowAI applies permitted configuration changes when the user clicks `Apply changes`. Optimizer never edits task artifacts.
 
-**Проблема, яку вирішує:** Prompt Reviewer витрачає 1–2,5 хвилини перед кожною спробою, хоча завдання вже точне й не змінилося.
+**Tests.** Proposals leave Flow JSON unchanged. Applying creates a backup and audit entry. Rejection has no side effects.
 
-**Причина:** Reviewer запускається за структурою графа, а не за фактом зміни task requirements.
-
-**Зміни:**
-
-- Обчислювати hash нормалізованого task contract + user corrections + relevant profile version.
-- Зберігати improved prompt у `.flowai/runtime/prompt-cache/`.
-- На retry використовувати cache, додаючи лише retry contract.
-- Для `contract_ready=true` пропускати Reviewer повністю.
-- Інвалідувати кеш лише після зміни вимог, references, profile або користувацьких правок.
-
-**Тести:** незмінний retry не запускає модель Reviewer; зміна user note інвалідує кеш.
-
-**Критерій готовності:** системний retry не витрачає повторно хвилини на перефразування того самого prompt.
-
-## 7.2. Прибрати повний опис Flow із prompt-review context
-
-**Проблема, яку вирішує:** Reviewer отримує десятки тисяч зайвих токенів і може змішувати правила нод із суттю Task.
-
-**Причина:** контекст формується як verbose dump усього ланцюжка.
-
-**Зміни:** передавати capabilities summary, task contract, relevant skill refs і output schema. Повний flow JSON доступний лише як файл для діагностики, а не як обов’язковий prompt.
-
-**Тести:** reviewed prompt містить усі task requirements, але не дублює інструкції інших нод.
-
-**Критерій готовності:** вхід Reviewer суттєво менший без втрати обов’язкових вимог.
+**Acceptance.** Users can identify which recommendations were applied.
 
 ---
 
-# Етап 8. Розділити детермінований і візуальний QA
+# Stage 6. Limit context to each task
 
-## 8.1. Створити deterministic QA packet
+## 6.1. Add a `task_thread` memory mode
 
-**Проблема, яку вирішує:** QA-модель витрачає хвилини й десятки тисяч токенів на SHA, manifest, dimensions, file existence та статуси, які швидше й надійніше перевіряються кодом.
+**Problem.** Executor can accumulate 150,000–180,000 tokens from previous tasks, slowing simple operations and mixing old requirements into the current task.
 
-**Причина:** монолітний QA сам пише/запускає допоміжні скрипти та повторно сканує всю папку.
+**Cause.** `memory: thread` is keyed only by node_id and reused for the whole Flow.
 
-**Зміни:** перед Visual QA рушій формує `qa_packet.json` із:
+**Changes**
+
+- Use `{flow_run_id}:{node_id}:{task_id}` as the new thread key.
+- Reuse the same thread on retries of the same task.
+- Start a fresh thread for the next task with a brief handoff containing its contract, accepted receipts and relevant project profile.
+- Save thread IDs and the handoff in the checkpoint.
+- Preserve compatibility with `thread` mode.
+
+**Tests.** Separate task histories, retain context on retry and reopen the correct task thread after a restart.
+
+**Acceptance.** Executor context no longer grows linearly with the number of completed tasks.
+
+## 6.2. Compact context using structured data
+
+**Problem.** Even a single complex task can accumulate large amounts of repeated logs and file descriptions.
+
+**Cause.** The thread receives full QA reports, manifests and file lists multiple times.
+
+**Changes**
+
+- Introduce a configurable soft context threshold, for example 80,000 tokens.
+- At the threshold, summarize the structured state while preserving relevant messages.
+- Always retain current user corrections, the task and retry contracts, receipts and file hashes.
+- Send a path and a relevant excerpt for large logs.
+
+**Tests.** Compaction preserves the priority of user corrections and excludes irrelevant data from earlier tasks.
+
+**Acceptance.** A typical retry receives a compact context without rereading the entire Flow history.
+
+---
+
+# Stage 7. Avoid redundant Prompt Reviewer runs
+
+## 7.1. Cache the prepared prompt by task contract hash
+
+**Problem.** Prompt Reviewer takes 1–2.5 minutes before each attempt, even for an unchanged and precise task.
+
+**Cause.** Graph position triggers a review regardless of whether task requirements changed.
+
+**Changes**
+
+- Hash the normalized task contract, user corrections and relevant profile version.
+- Store the improved prompt in `.flowai/runtime/prompt-cache/`.
+- On retries, reuse the cache and append only the retry contract.
+- Skip Reviewer entirely for `contract_ready=true`.
+- Invalidate the cache only when requirements, references, the profile or user corrections change.
+
+**Tests.** An unchanged retry skips the Reviewer model. A change to a user note invalidates the cache.
+
+**Acceptance.** Automatic retries avoid spending minutes rephrasing an unchanged prompt.
+
+## 7.2. Remove full Flow descriptions from prompt review context
+
+**Problem.** Reviewer receives tens of thousands of unnecessary tokens and can confuse node rules with the task itself.
+
+**Cause.** The context contains a verbose dump of the entire chain.
+
+**Changes.** Send a capabilities summary, task contract, relevant skill references and output schema. Keep the full Flow JSON available as a diagnostic file outside the default prompt.
+
+**Tests.** The reviewed prompt includes every task requirement without duplicating other nodes' instructions.
+
+**Acceptance.** Reviewer input is substantially shorter and retains every required detail.
+
+---
+
+# Stage 8. Separate deterministic and visual QA
+
+## 8.1. Create a deterministic QA packet
+
+**Problem.** The QA model spends minutes and tens of thousands of tokens checking SHA values, manifests, dimensions, file existence and status. Local code performs these checks faster and more reliably.
+
+**Cause.** A single QA stage writes and runs helper scripts, repeatedly scanning the whole directory.
+
+**Changes.** Before visual QA, build `qa_packet.json` with the following information.
 
 - file existence, size, dimensions, mode/profile;
-- hashes і provenance;
+- hashes and provenance
 - manifest consistency;
 - required filenames/states;
 - protected artifact comparisons;
 - validator outputs;
 - current-only evidence paths;
-- targeted crops для failed regions.
+- targeted crops of failed regions
 
-QA-модель аналізує візуальні та семантичні проблеми, але не повторює машинні checks.
+The QA model evaluates visual and semantic issues and reuses the automated checks.
 
-**Тести:** packet deterministically відтворюється; missing file стає blocker до model call; read-only QA не створює helper scripts.
+**Tests.** Rebuilding the packet is deterministic. A missing file blocks the model call. Read-only QA creates no helper scripts.
 
-**Критерій готовності:** метадані перевіряються локально за секунди, а модель витрачає час лише на те, що потребує зору й судження.
+**Acceptance.** Local metadata checks finish in seconds and the model concentrates on visual inspection and judgment.
 
-## 8.2. Кешувати PASS checks за hashes inputs і версією validator
+## 8.2. Cache passing checks by input hashes and validator version
 
-**Проблема, яку вирішує:** незмінна тінь, cutout чи manifest перевіряються з нуля на кожному retry.
+**Problem.** Every retry checks the same unchanged shadow, cutout or manifest from scratch.
 
-**Причина:** QA не має адресного кешу результатів.
+**Cause.** QA lacks a cache keyed by the specific inputs.
 
-**Зміни:** cache key = check_id + input hashes + validator version + relevant contract hash. Візуальні checks можна повторно використати лише коли всі pixels/evidence та acceptance rule незмінні. Зміна будь-якого input інвалідує check.
+**Changes.** Combine check ID, input hashes, validator version and relevant contract hash in the cache key. Reuse visual checks only if all pixels, evidence and the acceptance rule are unchanged. Any input change invalidates that check.
 
-**Тести:** незмінний shadow reuse PASS; змінений hash змушує повторну перевірку; оновлення validator invalidates cache.
+**Tests.** Reuse PASS for an unchanged shadow. A new hash forces a recheck. A validator update invalidates the cache.
 
-**Критерій готовності:** retry clean plate не повторює технічні та візуальні checks незмінних accepted компонентів.
+**Acceptance.** Retrying a clean plate skips technical and visual checks of previously accepted components that have not changed.
 
-## 8.3. Залишити повну фінальну перевірку перед trusted receipt
+## 8.3. Require a complete final review before issuing a trusted receipt
 
-**Проблема, яку вирішує:** агресивне кешування могло б пропустити інтеграційну помилку фінального композита.
+**Problem.** Aggressive caching can miss integration errors in the final composite.
 
-**Причина:** окремі компоненти можуть бути правильними, але їх композиція — ні.
+**Cause.** Correct components can still produce an incorrect composite.
 
-**Зміни:** перед фінальним TRUE обов’язково перевірити поточний composite/after-map, required overview і відповідність acceptance contract. Кеш компонентів не замінює фінальну інтеграційну перевірку.
+**Changes.** Before final TRUE, check the current composite or after-map, the required overview and compliance with the acceptance contract. Always perform this integration check, even with cached component results.
 
-**Тести:** accepted cutout + accepted clean plate, але неправильна композиція, дає FALSE.
+**Tests.** A bad composite of an approved cutout and an approved clean plate yields FALSE.
 
-**Критерій готовності:** прискорення QA не знижує контроль фінального візуального результату.
+**Acceptance.** Faster QA retains full visual inspection of the final result.
 
 ---
 
-# Етап 9. Зупиняти повторювані дефекти на другій появі
+# Stage 9. Stop on the second occurrence of a defect
 
-## 9.1. Увімкнути retry guard у поточному Flow і додати safe schema upgrade
+## 9.1. Enable the retry guard in the current Flow and support safe schema upgrades
 
-**Проблема, яку вирішує:** користувач уже четвертий раз бачить той самий дефект, хоча очікує Attention після двох повторів.
+**Problem.** The user sees the same defect for the fourth time despite expecting Attention on the second occurrence.
 
-**Причина:** у фактичному старому flow-файлі немає потрібних retry guard fields і structured issues.
+**Cause.** The actual legacy Flow file lacks the required retry guard fields and structured issues.
 
-**Зміни:**
+**Changes**
 
-- Мігрувати `ai-flow-20260821-162833.flowai.json`:
+- Migrate `ai-flow-20260821-162833.flowai.json` with these settings.
   - `retry_guard_enabled: true`;
   - `same_defect_threshold: 2`;
-  - `regression_threshold: 1` або 2 відповідно до severity policy;
+  - `regression_threshold: 1` or 2, depending on severity
   - structured reviewer output schema;
   - confirmation/attention routing.
-- Під час завантаження старого Flow додавати нові поля in-memory з backward-compatible defaults.
-- Не перезаписувати користувацькі інструкції під час автоматичного upgrade.
+- Add backward-compatible defaults in memory when loading an old Flow.
+- Preserve user instructions during automatic upgrades.
 
-**Тести:** old flow loads; current flow explicitly has guard; same normalized defect twice produces Attention before third automatic retry.
+**Tests.** Load a legacy Flow. Verify the current Flow has an explicit guard and that two occurrences of the same normalized defect trigger Attention before a third automatic retry.
 
-**Критерій готовності:** третя автоматична спроба того самого дефекту без участі користувача неможлива.
+**Acceptance.** A third attempt at the same defect requires user input.
 
-## 9.2. Виправити поріг запуску Optimizer
+## 9.2. Correct the Optimizer threshold
 
-**Проблема, яку вирішує:** Optimizer запускається після першого звичайного FALSE, додає вузькі prompt patches і збільшує контекст замість того, щоб дати Executor виконати конкретний must-fix.
+**Problem.** Optimizer runs after the first ordinary FALSE, adding narrow prompt patches and growing the context before Executor can handle the specific fix.
 
-**Причина:** у поточній конфігурації `false_threshold: 1`.
+**Cause.** The current configuration uses `false_threshold: 1`.
 
-**Зміни:**
+**Changes**
 
-- Перший FALSE із чітким artifact defect → прямий targeted retry.
-- Другий той самий defect або regression → Attention.
-- Optimizer запускається для системної причини: неправильний prompt strategy, schema, routing чи engine contract.
-- Optimizer класифікує root cause як `artifact | agent_strategy | engine_state | tool_failure`.
-- Engine/state bugs не маскуються новими постійними інструкціями Executor.
+- First FALSE for a clear artifact defect → targeted retry.
+- Second occurrence of the same defect or a regression → Attention.
+- Run Optimizer for systemic failures in prompt strategy, schema, routing or the engine contract.
+- Optimizer classifies the root cause as `artifact | agent_strategy | engine_state | tool_failure`.
+- Address engine and state bugs directly. Avoid adding permanent workarounds to Executor instructions.
 
-**Тести:** перший seam не запускає Optimizer; повтор seam викликає Attention; invalid routing створює optimizer proposal.
+**Tests.** A first seam defect skips Optimizer. A repeated seam triggers Attention. Invalid routing produces an Optimizer proposal.
 
-**Критерій готовності:** Optimizer не втручається в рутинне виправлення зображення і не вирощує prompt без системної причини.
+**Acceptance.** Routine image corrections leave Optimizer idle and keep prompts stable.
 
 ---
 
-# Етап 10. Упорядкувати артефакти й вибір current candidate
+# Stage 10. Organize artifacts and select the current candidate
 
-## 10.1. Перейти на versioned attempts
+## 10.1. Version every attempt
 
-**Проблема, яку вирішує:** десятки raw/retry/candidate файлів лежать разом, QA довго сканує папку й може вибрати неактуальний файл.
+**Problem.** Dozens of raw, retry and candidate files share one directory. QA scans slowly and may choose an outdated file.
 
-**Причина:** відсутні межі attempt та єдиний current pointer.
+**Cause.** There is no clear boundary between attempts or single pointer to the current one.
 
-**Цільова структура:**
+**Target structure**
 
 ```text
 position_01_E21/
@@ -645,255 +645,255 @@ position_01_E21/
   task_manifest.json
 ```
 
-**Зміни:** кожна спроба має immutable manifest. `current.json` містить attempt_id і hashes канонічних файлів. Accepted files не перезаписуються. Старі спроби архівуються логічно, але не видаляються.
+**Changes.** Give every attempt an immutable manifest. Record the attempt ID and canonical file hashes in `current.json`. Preserve accepted files and mark older attempts as archived without deleting them.
 
-**Тести:** QA читає лише current + protected accepted; stale filename не може стати current без manifest update.
+**Tests.** QA reads only current and protected accepted files. A stale file cannot become current without a manifest update.
 
-**Критерій готовності:** для будь-якого Task однозначно відомо, які файли є поточною спробою і які вже прийняті.
+**Acceptance.** Every task clearly identifies its current files and already accepted files.
 
-## 10.2. Мігрувати наявну E21-папку без вгадування
+## 10.2. Migrate the existing E21 directory using evidence
 
-**Проблема, яку вирішує:** автоматичне сортування старих 119 файлів лише за назвою може неправильно призначити accepted/current outputs.
+**Problem.** Sorting the 119 legacy files by name alone can misidentify approved and current outputs.
 
-**Причина:** старі naming conventions непослідовні.
+**Cause.** Legacy filenames follow inconsistent conventions.
 
-**Зміни:** будувати migration manifest із run events, mtimes, recorded paths і hashes. При неоднозначності залишити файл у `legacy/` і попросити підтвердження, не робити його current автоматично.
+**Changes.** Build a migration manifest from run events, modification times, recorded paths and hashes. Keep ambiguous files in `legacy/` and request confirmation before making them current.
 
-**Тести:** dry-run migration; повторний запуск idempotent; жоден старий файл не видаляється.
+**Tests.** Provide a dry run. Rerunning migration is idempotent and preserves every old file.
 
-**Критерій готовності:** E21 має чіткий current attempt, а історичні кандидати залишаються доступними.
+**Acceptance.** E21 has a clearly identified current attempt and historical candidates remain accessible.
 
 ---
 
-# Етап 11. Правильно визначати створені файли
+# Stage 11. Identify generated files correctly
 
-## 11.1. Замінити `_existing_input_files` на file-change ledger
+## 11.1. Replace `_existing_input_files` with a file change log
 
-**Проблема, яку вирішує:** UI та наступні ноди отримують source, attachments і skills як нібито `_generated_files`, через що аналізують зайве та можуть вибрати неправильний результат.
+**Problem.** The UI and downstream nodes receive sources, attachments and skills as `_generated_files`. They analyze irrelevant files and can choose the wrong result.
 
-**Причина:** рушій рекурсивно знаходить будь-який існуючий path у вхідних даних і зараховує його до generated output.
+**Cause.** The engine recursively scans inputs and counts every existing path as generated output.
 
-**Зміни:**
+**Changes**
 
-- Перед writable нодою створювати workspace snapshot/ledger.
-- Після ноди класифікувати:
+- Snapshot the workspace before each writable node.
+- After the node finishes, classify files as follows.
   - `attached_files`;
   - `read_files`;
   - `generated_files`;
   - `modified_files`;
   - `deleted_files`.
-- Generated/modified можуть бути лише в project workspace та повинні мати provenance node_id/attempt_id.
-- Read-only нода не має generated/modified files.
-- Явні agent artifact events мають пріоритет над пошуком рядків у відповіді.
+- Limit generated and modified files to the project workspace. Record the originating node_id and attempt_id.
+- Read-only nodes have no generated or modified files.
+- Give explicit agent artifact events precedence over paths extracted from response text.
 
-**Тести:** `SKILL.md` і source PNG не стають generated; новий output PNG стає generated; modified manifest класифікується окремо.
+**Tests.** Exclude `SKILL.md` and the source PNG from generated files. Include a new output PNG. Classify a modified manifest separately.
 
-**Критерій готовності:** Result і QA бачать лише фактично створені або змінені поточною нодою артефакти.
+**Acceptance.** Result and QA see only artifacts created or modified by the current node.
 
 ---
 
-# Етап 12. Зробити STOP відновлюваним, а видалення прогресу — окремою дією
+# Stage 12. Make STOP resumable and discard progress separately
 
-## 12.1. Реалізувати resumable STOP
+## 12.1. Support resuming after STOP
 
-**Проблема, яку вирішує:** користувач натискає STOP, щоб припинити довгу операцію, але ризикує втратити Tasks progress і не може продовжити після перезапуску.
+**Problem.** Stopping a long operation can lose task progress and prevent resumption after a restart.
 
-**Причина:** cancel і discard run змішані; активна нода не завжди повертається до queue перед checkpoint.
+**Cause.** Cancellation and discarding a run share logic. The engine sometimes saves a checkpoint without requeuing the active node.
 
-**Зміни:**
+**Changes**
 
-- STOP завжди активний.
+- Keep STOP enabled at all times.
 - STOP:
-  1. скасовує активну команду;
-  2. чекає bounded graceful shutdown лише службового процесу;
-  3. зберігає best candidate;
-  4. повертає активну ноду та inputs до queue;
-  5. зберігає checkpoint зі станом `stopped_resumable`.
-- Окрема дія `Discard run progress` із підтвердженням очищує checkpoint, але не project artifacts.
-- Закриття програми під час активного Flow використовує той самий resumable stop protocol.
+  1. Cancel the active command.
+  2. Allow a bounded graceful shutdown period for the worker process only.
+  3. Save the best candidate.
+  4. Requeue the active node and its inputs.
+  5. Save a checkpoint with state `stopped_resumable`.
+- Provide a separate `Discard run progress` action. Ask for confirmation before clearing the checkpoint and preserve project artifacts.
+- Use the same resumable stop sequence when the application closes during a run.
 
-**Тести:** STOP на Python child process, model call, Result Attention; restart відновлює активну ноду; Discard не видаляє artifacts.
+**Tests.** Press STOP during a Python child process, model call and Result Attention. Restarting restores the active node. Discard preserves artifacts.
 
-**Критерій готовності:** після STOP і повторного відкриття Flow користувач продовжує з того самого Task, а не починає Tasks спочатку.
+**Acceptance.** After STOP and reopening the Flow, the user can resume the same task.
 
-## 12.2. Зберігати checkpoint на кожній межі стану
+## 12.2. Save a checkpoint at each state transition
 
-**Проблема, яку вирішує:** UI та діагностика можуть показувати стару активну ноду, наприклад Optimizer замість Executor.
+**Problem.** Diagnostics and the UI can show an outdated active node, for example Optimizer when Executor is running.
 
-**Причина:** checkpoint оновлюється не після кожної зміни active node/queue/activity.
+**Cause.** Checkpoints miss some changes to the active node, queue or operation.
 
-**Зміни:** checkpoint після node start, node finish, queue mutation, Result draft, GrillMe result, Pause, Attention і STOP. Додати `checkpoint_version`, `saved_at`, `active_node_id`, `active_operation_id`, `event_cursor`.
+**Changes.** Checkpoint node starts and finishes, queue changes, Result drafts, GrillMe results, Pause, Attention and STOP. Include `checkpoint_version`, `saved_at`, `active_node_id`, `active_operation_id` and `event_cursor`.
 
-**Тести:** crash після node start; UI відрізняє live state від stale checkpoint; diagnostics вибирає подієвий timeline.
+**Tests.** Simulate a crash after node startup. Ensure the UI distinguishes live state from a stale checkpoint and diagnostics use the event timeline.
 
-**Критерій готовності:** активна нода в UI, run log і checkpoint збігається або UI явно позначає checkpoint як застарілий.
+**Acceptance.** The active node matches in the UI, run log and checkpoint, or the UI clearly marks the checkpoint as stale.
 
 ---
 
-# Етап 13. Покращити UX діагностики без приховування проблем
+# Stage 13. Make diagnostic information easier to use
 
-## 13.1. Показувати `чому зараз працює` і `що має змінитися`
+## 13.1. Show why an operation is running and what needs to change
 
-**Проблема, яку вирішує:** користувач бачить довгу активність Executor, але не знає, що QA відхилив, які checks уже PASS і яка ціль поточної спроби.
+**Problem.** While Executor is busy, the user cannot see what QA rejected, which checks passed or what the current attempt aims to fix.
 
-**Причина:** retry contract і operation intent не виводяться в UI.
+**Cause.** The UI omits the retry contract and operation intent.
 
-**Зміни:** у панелі активного Task показувати:
+**Changes.** Show these details in the active task panel.
 
-- QA score/status для поточного artifact hash;
+- QA score and status for the current artifact hash
 - failed checks;
 - protected PASS checks;
-- файли, які зараз дозволено змінювати;
-- активну операцію і progress;
-- останнє meaningful improvement;
-- причину Pause/Attention.
+- files currently open for editing
+- active operation and progress
+- latest meaningful improvement
+- reason for Pause or Attention
 
-**Тести:** E21 UI показує `Fix clean plate seam/paving continuity`, а не загальне `Executor працює`.
+**Tests.** For E21, show the specific objective `Fix clean plate seam/paving continuity` in the UI.
 
-**Критерій готовності:** користувач може без читання консолі зрозуміти, чи Flow робить правильну роботу.
+**Acceptance.** Users can tell whether the Flow is doing the right work without consulting the console.
 
-## 13.2. Додати пояснення переходу оцінки
+## 13.2. Explain score changes
 
-**Проблема, яку вирішує:** число змінилося, але незрозуміло — через які checks, інший Task чи помилку QA.
+**Problem.** A score changes without showing whether the cause was a different check, a task switch or a QA error.
 
-**Причина:** score показується без diff.
+**Cause.** Scores lack a comparison with the previous result.
 
-**Зміни:** після QA показувати `score delta explanation`: fixed issues, new issues, regressions, unchanged blockers. Якщо це перша оцінка нового Task — писати `нова шкала для іншого Task`, без delta до попереднього Task.
+**Changes.** After QA, show a `score delta explanation` listing resolved issues, new issues, regressions and unchanged blockers. For the first review of a new task, display `First score for this task` and omit the comparison with the previous task.
 
-**Тести:** Task switch не показує `-55`; retry того самого artifact показує конкретний issue diff.
+**Tests.** Switching tasks does not display `-55`. A retry of the same artifact shows exactly which issues changed.
 
-**Критерій готовності:** кожне підвищення або зниження оцінки має машинно підтверджене пояснення.
-
----
-
-# Етап 14. Міграція проблемного Flow
-
-## 14.1. Оновити Task Reviewer ноди
-
-**Проблема, яку вирішує:** загальні зміни рушія не допоможуть уже створеному Flow, якщо він продовжить вимагати старий schema `{verdict, score, candidate_path, reason, must_fix}`.
-
-**Зміни:** додати structured issues/checks/evidence, pass threshold, retry contract generation і stable defect policy до фактичних QA nodes. Зберегти зрозумілі користувацькі інструкції та task-specific acceptance rules.
-
-**Критерій готовності:** поточний Flow повертає валідний новий QA contract без ручного редагування користувачем.
-
-## 14.2. Оновити Executor та Result routing
-
-**Проблема, яку вирішує:** Executor може не отримати targeted retry, а Result TRUE — не створити trusted transition receipt.
-
-**Зміни:** Executor читає `retry_contract`; Result створює receipt; FALSE повертається прямо до Executor для першого цільового retry; повтор defect і regression йдуть в Attention.
-
-**Критерій готовності:** E21 проходить повний маршрут без ручної правки `progress.json` і без повторного аналізу shadow.
-
-## 14.3. Оновити Optimizer policy
-
-**Проблема, яку вирішує:** вузькі task-specific постійні інструкції накопичуються й не усувають системну причину в наступному Task.
-
-**Зміни:** Optimizer отримує compact current-task evidence, root-cause categories та повертає proposal. Не передавати йому весь `work-review.md` на сотні кілобайт, якщо релевантна лише остання спроба.
-
-**Критерій готовності:** Optimizer пропонує engine/config fix для state bug, а не наказує кожному майбутньому Executor вручну ремонтувати status.
+**Acceptance.** Every score change has a verifiable explanation.
 
 ---
 
-# Етап 15. Порядок реалізації
+# Stage 14. Migrate the affected Flow
 
-1. **Baseline і recovery** — пункти 0.1–0.2.  
-   **Проблема, яку вирішує:** захищає поточний прогрес та дає regression fixture до змін.
-2. **QA contract і stable defects** — 1.1–1.3.  
-   **Проблема, яку вирішує:** прибирає неправдиві оцінки та нескінченні повтори одного дефекту.
-3. **Retry contract і protected PASS** — 2.1–2.3.  
-   **Проблема, яку вирішує:** спрямовує роботу саме на реальний blocker.
-4. **Engine-owned transitions і read-only enforcement** — 4.1–5.3.  
-   **Проблема, яку вирішує:** усуває stale progress та роботу нод поза своєю роллю.
-5. **Cancelable convergence loop** — 3.1–3.3.  
-   **Проблема, яку вирішує:** забирає безконтрольні 30–40-хвилинні brute-force цикли без введення time limit.
-6. **Task-scoped memory і prompt cache** — 6.1–7.2.  
-   **Проблема, яку вирішує:** скорочує model latency і контекстне змішування Tasks.
-7. **Deterministic QA та cache** — 8.1–8.3.  
-   **Проблема, яку вирішує:** не витрачає дорогий QA на повторювані машинні перевірки.
-8. **Attempts, file ledger і resumable STOP** — 10.1–12.2.  
-   **Проблема, яку вирішує:** упорядковує файли, показує правильні результати й зберігає прогрес.
-9. **UX і міграція конкретного Flow** — 13.1–14.3.  
-   **Проблема, яку вирішує:** робить виправлення видимими користувачу та активує їх у реальному Flow.
+## 14.1. Update Task Reviewer nodes
 
-Кожний етап має завершуватися окремими targeted tests. Не слід чекати завершення всіх етапів, щоб увімкнути критичні correctness fixes.
+**Problem.** Engine changes have little effect on an existing Flow that still requests the old `{verdict, score, candidate_path, reason, must_fix}` schema.
 
-## 16. Набір обов’язкових regression-тестів
+**Changes.** Add structured issues, checks and evidence, a pass threshold, retry contract generation and stable defect identities to the actual QA nodes. Preserve clear user instructions and task-specific acceptance rules.
 
-1. `qa_true_score_1_is_rejected` — вирішує проблему невалідної оцінки.
-2. `qa_score_is_scoped_to_task_and_hash` — вирішує змішування оцінок Tasks.
-3. `same_defect_different_wording_pauses_after_second` — вирішує нескінченні повтори.
-4. `e21_retry_changes_clean_plate_only` — вирішує роботу над уже PASS shadow.
-5. `protected_hash_regression_blocks_visual_qa` — вирішує повторну дорогу перевірку очевидної регресії.
-6. `optimizer_loop_early_stops_and_saves_best` — вирішує 12 000 безрезультатних ітерацій.
-7. `result_true_atomically_advances_project_state` — вирішує stale `progress.json`.
-8. `read_only_node_cannot_write_via_sdk_script_or_mcp` — вирішує порушення ролі QA/Optimizer.
-9. `task_thread_does_not_leak_previous_task_context` — вирішує context explosion.
-10. `prompt_reviewer_cache_reused_on_retry` — вирішує повторне перефразування prompt.
-11. `unchanged_qa_checks_are_cached_by_hash` — вирішує повторні metadata checks.
-12. `source_and_skill_paths_are_not_generated_files` — вирішує неправильний список результатів.
-13. `stop_requeues_active_node_and_restores_tasks` — вирішує втрату прогресу.
-14. `checkpoint_active_node_matches_event_timeline` — вирішує помилкове визначення Optimizer замість Executor.
-15. `legacy_flow_loads_with_safe_defaults` — захищає backward compatibility.
-16. `current_problem_flow_migrates_with_retry_guard` — гарантує, що зміни працюють не лише для нових Flow.
+**Acceptance.** The current Flow returns the new, valid QA contract without manual editing.
 
-## 17. Загальні критерії приймання
+## 14.2. Update Executor and Result routing
 
-- QA не може успішно завершити Task з `score < pass_threshold` або blocking issues.
-- UI ніколи не показує score іншого Task як падіння поточного.
-- Після зміни artifact hash стара оцінка позначена як stale/pending.
-- Retry E21 працює над clean plate; hashes already-passed cutout і shadow не змінюються.
-- Повтор одного `defect_id` вдруге переводить Flow у `Pause · Attention`; третьої автоматичної спроби немає.
-- Executor не має wall-clock timeout, але кожна ітеративна операція має budget, convergence, progress і checkpoint best candidate.
-- Result TRUE атомарно оновлює task state; наступний Executor не блокується на застарілому `progress.json`.
-- QA та інші read-only ноди не можуть редагувати файли через SDK, shell, helper або MCP; несподівана mutation виявляється audit-ом.
-- Executor memory ізольована за Task; retry зберігає потрібний контекст без історії інших Tasks.
-- Prompt Reviewer не викликається повторно для незмінного task contract.
-- QA повторно використовує незмінні PASS checks за hash, але виконує фінальну інтеграційну візуальну перевірку.
-- Result показує лише фактично generated/modified artifacts, а не sources, references чи skills.
-- STOP доступний завжди, перериває активний процес, зберігає best candidate та resumable checkpoint.
-- Після перезапуску завершені Tasks і поточний Task відновлюються.
-- Активна нода в UI відповідає live event timeline; stale checkpoint явно позначений.
-- Усі runtime, manifests, cache, attempts, receipts і diagnostics лежать усередині project workspace.
-- Старі Flow відкриваються без руйнування конфігурації; проблемний Flow мігрований і проходить regression suite.
+**Problem.** Executor may miss a targeted retry and Result TRUE may fail to issue a trusted transition receipt.
 
-## 18. Очікуваний ефект
+**Changes.** Executor reads `retry_contract` and Result issues the receipt. Route the first FALSE directly to Executor for a targeted retry. Route repeated defects and regressions to Attention.
 
-Після реалізації швидкість зросте не через штучне скорочення часу або погіршення моделі, а через усунення зайвої роботи:
+**Acceptance.** E21 completes the route without manual `progress.json` edits or repeated shadow analysis.
 
-- Executor не оптимізує вже прийняті компоненти;
-- безрезультатний локальний алгоритм завершується за convergence policy;
-- Prompt Reviewer не повторює незмінне завдання;
-- QA не перераховує незмінні checks;
-- кожний Task має чистий контекст;
-- прогрес не губиться між STOP, закриттям і повторним відкриттям;
-- користувач бачить достовірну оцінку тільки після фактичного QA.
+## 14.3. Update the Optimizer policy
 
-Головний показник успіху — не довільне скорочення кількості хвилин, а відсутність повторної роботи без зміни failed check та стабільне зростання якості саме того артефакту, який QA позначив як проблемний.
+**Problem.** Narrow permanent instructions accumulate for individual tasks without addressing the systemic cause affecting the next task.
 
-## 19. Звіт про реалізацію
+**Changes.** Give Optimizer concise evidence for the current task and a list of root cause categories. Have it return a proposal. When only the last attempt matters, omit the rest of the potentially large `work-review.md`.
 
-План реалізовано в рушії, UI та цільовому Flow. Ключові точки:
+**Acceptance.** For a state bug, Optimizer proposes an engine or configuration fix that removes the need for future Executors to repair status manually.
 
-- строгий QA contract, task/hash-scoped score, stable `defect_id`, retry contract,
-  protected hashes і regression guard реалізовані у `flowai/quality_control.py`
-  та `flowai/engine.py`;
-- iterative Python-команда в цільовому retry вимагає валідний
-  `operation_intent`; прогрес `iteration/max/best` надходить у live UI;
-- E21-скрипт більше не має 12 000 безумовних ітерацій: є operation budget,
-  early-stop, patience, проміжний atomic best і versioned `current.json`;
-- Result receipt атомарно застосовує declarative state patch. Reconciliation
-  повторно програє receipt ідемпотентно; QA/Optimizer не володіють progress;
-- read-only використовує `deny_all` і post-run mutation audit, який ігнорує
-  лише власні runtime/checkpoint-файли рушія;
-- додано task-thread, content-addressed prompt/QA cache, deterministic QA packet,
-  file-change ledger, versioned attempts, resumable STOP і окремий Discard;
-- checkpoint пишеться атомарно унікальним temp-файлом на кожній межі стану;
-  додано UI-дію відновлення з event log та diagnostic snapshots;
-- старі Flow отримують compatibility schema без примусового strict mode;
-  цільовий Flow мігрований явно.
+---
 
-Реальний запуск `20260825-104146-478698` відновлено: перші два Tasks завершені,
-активний Task 3/E21 і Executor повернуті в чергу. Збережено:
+# Stage 15. Implementation order
+
+1. **Baseline and recovery** — Sections 0.1–0.2.
+   Protect existing progress and capture a regression fixture before making changes.
+2. **QA contract and stable defect IDs** — Sections 1.1–1.3.
+   Prevent misleading scores and endless repetitions of the same defect.
+3. **Retry contract and protected passing checks** — Sections 2.1–2.3.
+   Focus work on the actual blocker.
+4. **Engine-owned transitions and read-only enforcement** — Sections 4.1–5.3.
+   Eliminate stale progress and keep nodes within their roles.
+5. **Cancelable convergence loop** — 3.1–3.3.
+   Stop uncontrolled 30–40 minute loops using convergence checks while retaining flexible run times.
+6. **Task-scoped memory and prompt cache** — Sections 6.1–7.2.
+   Reduce model latency and prevent task contexts from mixing.
+7. **Deterministic QA and caching** — Sections 8.1–8.3.
+   Avoid paying for repeated automated checks in model-based QA.
+8. **Attempts, file change tracking and resumable STOP** — Sections 10.1–12.2.
+   Organize files, identify the right results and preserve progress.
+9. **User experience and Flow migration** — Sections 13.1–14.3.
+   Expose the fixes to users and activate them in the affected Flow.
+
+Finish each stage with targeted tests. Enable critical correctness fixes as soon as they are verified.
+
+## 16. Required regression tests
+
+1. `qa_true_score_1_is_rejected` rejects invalid scores.
+2. `qa_score_is_scoped_to_task_and_hash` keeps scores for different tasks separate.
+3. `same_defect_different_wording_pauses_after_second` stops repeated attempts.
+4. `e21_retry_changes_clean_plate_only` prevents further work on an approved shadow.
+5. `protected_hash_regression_blocks_visual_qa` catches obvious regressions before expensive review.
+6. `optimizer_loop_early_stops_and_saves_best` prevents 12,000 unproductive iterations.
+7. `result_true_atomically_advances_project_state` prevents a stale `progress.json`.
+8. `read_only_node_cannot_write_via_sdk_script_or_mcp` enforces QA and Optimizer permissions.
+9. `task_thread_does_not_leak_previous_task_context` prevents unbounded context growth.
+10. `prompt_reviewer_cache_reused_on_retry` skips redundant prompt rewrites.
+11. `unchanged_qa_checks_are_cached_by_hash` avoids repeating metadata checks.
+12. `source_and_skill_paths_are_not_generated_files` verifies the results list.
+13. `stop_requeues_active_node_and_restores_tasks` protects progress.
+14. `checkpoint_active_node_matches_event_timeline` prevents confusing Optimizer with Executor.
+15. `legacy_flow_loads_with_safe_defaults` protects backward compatibility.
+16. `current_problem_flow_migrates_with_retry_guard` covers migration of an existing Flow.
+
+## 17. Overall acceptance criteria
+
+- QA cannot pass a task with `score < pass_threshold` or blocking issues.
+- The UI never presents another task's score as a drop in the current score.
+- Changing an artifact hash marks its previous score as stale or pending.
+- E21 retries address the clean plate and preserve the accepted cutout and shadow hashes.
+- A second occurrence of a `defect_id` places the Flow in `Pause · Attention` before any third automatic attempt.
+- Executor has no wall-clock timeout. Every iterative operation has a budget, convergence criteria, progress reporting and a checkpoint of the best candidate.
+- Result TRUE atomically updates task state. An outdated `progress.json` cannot block the next Executor.
+- QA and other read-only nodes cannot edit files through the SDK, shell, helpers or MCP. The audit flags unexpected changes.
+- Executor memory is isolated by task. A retry retains the required context and excludes other tasks' histories.
+- An unchanged task contract skips the Prompt Reviewer call.
+- QA reuses unchanged passing checks by hash and performs the final integrated visual inspection.
+- Result shows only generated or modified artifacts, excluding sources, references and skills.
+- STOP stays available, interrupts the active process and saves the best candidate and a resumable checkpoint.
+- Restarting restores completed tasks and the current task.
+- The UI follows the live event timeline and clearly marks stale checkpoints.
+- All runtime data, manifests, caches, attempts, receipts and diagnostics remain in the project workspace.
+- Legacy Flows retain their configuration on open. The affected Flow is migrated and passes the regression suite.
+
+## 18. Expected effect
+
+The speedup comes from removing redundant work while preserving model quality and flexible execution times.
+
+- Executor skips previously approved components.
+- The convergence policy ends unproductive local algorithms.
+- Prompt Reviewer skips unchanged tasks.
+- QA reuses unchanged checks.
+- Each task starts with its own context.
+- Progress survives STOP, closing and reopening.
+- The user sees a reliable score only after QA completes.
+
+Measure success by the absence of repeated work on unchanged checks and steady improvement in the exact artifact QA identified as defective.
+
+## 19. Implementation report
+
+The plan was implemented in the engine, UI and target Flow. The main changes are summarized below.
+
+- The strict QA contract, scores scoped to task and hash, stable `defect_id`,
+  retry contract, protected hashes and regression checks are implemented in `flowai/quality_control.py`
+  and `flowai/engine.py`.
+- Iterative Python commands in a targeted retry require a valid
+  `operation_intent`. The UI receives live `iteration/max/best` progress.
+- The E21 script replaced 12,000 unconditional iterations with an operation budget,
+  early stopping, patience, atomic interim saves and a versioned `current.json`.
+- The Result receipt applies a declarative state patch atomically. Reconciliation
+  can replay it idempotently. Neither QA nor Optimizer owns progress.
+- Read-only mode uses `deny_all` and an audit for mutations after each run. Only
+  engine-owned runtime and checkpoint files are excluded.
+- Added task-specific threads, content-addressed prompt and QA caches, a deterministic QA packet,
+  file change tracking, versioned attempts, resumable STOP and a separate Discard action.
+- Save checkpoints atomically using a unique temporary file at every state transition.
+  Added recovery from the event log in the UI and diagnostic snapshots.
+- Older Flows receive a compatibility schema without mandatory strict mode.
+  The target Flow was migrated explicitly.
+
+Run `20260825-104146-478698` was recovered with the first two tasks completed.
+The active Task 3/E21 and Executor were requeued. The following files were saved.
 
 ```text
 !_projects/ai-flow-20260821-162833/
@@ -904,9 +904,9 @@ position_01_E21/
   artifacts/sequential_extraction_all/position_01_E21/attempts/legacy-index.json
 ```
 
-Legacy index охоплює 119 файлів E21 (6 current, 5 protected snapshots,
-63 legacy candidates); жоден старий файл не переміщено й не видалено.
+The legacy index covers 119 E21 files (6 current, 5 protected snapshots and
+63 legacy candidates). All previous files remain in their original locations.
 
-Regression suite містить окремі тести з §16, включно з recovery тієї самої
-Executor-ноди після її попередніх успішних проходів. На момент завершення всі
-тести та Ruff проходять.
+The regression suite includes the tests from section 16 and recovery of
+the same Executor node after earlier successful executions. All tests and
+Ruff checks passed at the time of completion.

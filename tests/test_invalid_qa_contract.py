@@ -88,16 +88,16 @@ def test_qa_dialog_explains_error_and_passes_it_to_retry() -> None:
     app = QApplication.instance() or QApplication([])
     dialog = ui.RetryAttentionDialog({
         "type": "invalid_qa_contract", "node_title": "Research QA",
-        "errors": ["verdict=true не може містити blocking issues"],
+        "errors": ["verdict=true cannot contain blocking issues"],
         "invalid_response": json.dumps(conflicting_review()),
     })
     assert "blocking issues" in dialog.details.toPlainText()
     assert "missing_requirement" in dialog.details.toPlainText()
-    dialog.note.setPlainText("Перевір джерело")
+    dialog.note.setPlainText("Check the source")
     dialog._retry()
     assert dialog.response["action"] == "retry_task"
     assert "blocking issues" in dialog.response["note"]
-    assert "Перевір джерело" in dialog.response["note"]
+    assert "Check the source" in dialog.response["note"]
     dialog.close()
     app.processEvents()
 

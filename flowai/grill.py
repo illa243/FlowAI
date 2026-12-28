@@ -9,33 +9,33 @@ from .codex_adapter import CodexAdapter
 from .models import Workflow, normalize_managed_tasks
 from .templating import extract_json
 
-OWN_ANSWER = "Своя відповідь"
+OWN_ANSWER = "Custom answer"
 MATERIALS_QUESTION = (
-    "Використовувати згенеровані матеріали чи розпочати розробку спочатку?"
+    "Would you like to reuse the generated materials or start from scratch?"
 )
 MATERIALS_OPTIONS = [
-    "Використати згенеровані матеріали й доробити їх",
-    "Розпочати розробку спочатку, не спираючись на них",
+    "Reuse and refine the generated materials",
+    "Start from scratch without relying on those materials",
     OWN_ANSWER,
 ]
-FRESH_START_MARKER = "Розпочати розробку спочатку"
+FRESH_START_MARKER = "Start from scratch"
 
 INSTRUCTIONS = (
-    "Ти проводиш співбесіду з користувачем перед запуском ланцюга агентів. "
-    "Твоя мета — вибити з нього все, чого бракує, щоб завдання стали "
-    "однозначними й перевірюваними. Став РІВНО ОДНЕ питання за раз. "
-    "Кожне питання супроводжуй 2-4 конкретними варіантами відповіді — "
-    "не абстрактними, а такими, які справді змінюють результат. "
-    "Не питай те, на що вже є відповідь у завданнях або в історії розмови. "
-    "Коли інформації достатньо, поверни done=true."
+    "Interview the user before starting a chain of agents. "
+    "Find out what is missing so each task is unambiguous "
+    "and verifiable. Ask EXACTLY ONE question at a time. "
+    "Offer 2–4 specific answers for each question. "
+    "Each option must make a real difference to the outcome. "
+    "Skip questions already answered by the tasks or the conversation. "
+    "When you have enough information, return done=true."
 )
 REVIEW_FEEDBACK_INSTRUCTIONS = (
-    "Ти допомагаєш користувачу сформулювати правки після QA-перевірки. "
-    "QA-вердикт є вихідним матеріалом, а власні вказівки користувача мають "
-    "найвищий пріоритет. Став РІВНО ОДНЕ питання за раз і не перепитуй те, "
-    "що вже однозначно сформульовано. Кожне питання супроводжуй 2-4 "
-    "конкретними варіантами відповіді. Коли правки достатньо чіткі для "
-    "виконавчої ноди, поверни done=true."
+    "Help the user specify revisions following a QA review. "
+    "Use the QA verdict as context. The user's own directions take "
+    "priority. Ask EXACTLY ONE question at a time. Do not ask again "
+    "about anything that is already clear. Give 2–4 concrete "
+    "options for each question. Once the executing node has clear "
+    "instructions for the revisions, return done=true."
 )
 
 QUESTION_SCHEMA = {
@@ -47,12 +47,12 @@ QUESTION_SCHEMA = {
 
 SUMMARY_SCHEMA = {
     "summary": "string",
-    "tasks": {"id завдання": "новий промпт"},
+    "tasks": {"task ID": "updated prompt"},
     "entry": "string",
 }
 REVIEW_FEEDBACK_SCHEMA = {
-    "summary": "короткий підсумок домовленостей",
-    "feedback": "остаточна самодостатня інструкція для виконавчої ноди",
+    "summary": "brief summary of the agreed decisions",
+    "feedback": "final self-contained instructions for the executing node",
 }
 
 
@@ -127,17 +127,17 @@ class GrillSession:
             return
         paths = [str(value).strip() for value in values if str(value).strip()]
         if paths:
-            lines.append("Вкладення:\n" + "\n".join(f"- {path}" for path in paths))
+            lines.append("Attachments:\n" + "\n".join(f"- {path}" for path in paths))
 
     def _flow_context(self) -> str:
-        lines: list[str] = [f"# Flow «{self.workflow.name}»"]
+        lines: list[str] = [f"# Flow “{self.workflow.name}”"]
         for node in self.workflow.nodes:
-            lines.append(f"\n## Блок {node.title} ({node.kind}, id {node.id})")
+            lines.append(f"\n## Node {node.title} ({node.kind}, ID {node.id})")
             if node.kind == "tasks_manager":
                 for index, task in enumerate(
                     normalize_managed_tasks(node.config.get("tasks")), start=1
                 ):
-                    lines.append(f"\n### Завдання {index} (id {task['id']})")
+                    lines.append(f"\n### Task {index} (ID {task['id']})")
                     lines.append(str(task.get("prompt", "")))
                     self._append_attachments(lines, task.get("attachments"))
                 continue
@@ -147,59 +147,59 @@ class GrillSession:
                 continue
             instructions = str(node.config.get("instructions", "")).strip()
             if instructions:
-                lines.append(f"Інструкції: {instructions}")
+                lines.append(f"Instructions: {instructions}")
         return "\n".join(lines)
 
     def _history_text(self) -> str:
         if not self.history:
-            return "Питань ще не було."
+            return "No questions yet."
         return "\n".join(
-            f"- Питання: {question}\n  Відповідь: {answer}"
+            f"- Question: {question}\n  Answer: {answer}"
             for question, answer in self.history
         )
 
     def _calibration_text(self) -> str:
-        """Описати відхилення та зафіксоване бачення користувача."""
+        """Describe the rejection and the user's recorded feedback."""
         report = self.calibration
         if report is None:
             return ""
         lines = [
-            "# Чому попередня спроба не пройшла перевірку",
-            f"Завдання: {report.task_title} (id {report.task_id})",
+            "# Why the previous attempt failed review",
+            f"Task: {report.task_title} (ID {report.task_id})",
         ]
         if report.verdict_reason.strip():
-            lines.append(f"Вердикт рев'ювера: {report.verdict_reason}")
+            lines.append(f"Reviewer's verdict: {report.verdict_reason}")
         if report.root_cause.strip():
-            lines.append(f"Причина: {report.root_cause}")
+            lines.append(f"Reason: {report.root_cause}")
         for index, point in enumerate(report.points, start=1):
             lines.append(f"{index}. {point.title}")
             if point.detail.strip():
                 lines.append(f"   {point.detail}")
             for image in point.images:
-                lines.append(f"   Ілюстрація: {image.path} — {image.note}")
+                lines.append(f"   Illustration: {image.path} — {image.note}")
         notes = report.user_notes_text()
         if notes:
             lines.extend(
                 [
                     "",
-                    "# Бачення користувача — це рішення, а не побажання",
+                    "# The user's feedback is binding",
                     notes,
                 ]
             )
         if report.skills_used:
             lines.append(
-                "\nАгент працював зі скілами: " + ", ".join(report.skills_used)
+                "\nSkills used by the agent: " + ", ".join(report.skills_used)
             )
         if report.skills_missing:
             lines.append(
-                "Рев'ювер вважає, що бракувало скілів: "
+                "Skills the reviewer identified as missing: "
                 + ", ".join(report.skills_missing)
             )
         if self.generated_files:
             lines.extend(
                 [
                     "",
-                    "# Файли, які створила попередня спроба",
+                    "# Files created on the previous attempt",
                     *(f"- {path}" for path in self.generated_files),
                 ]
             )
@@ -211,31 +211,31 @@ class GrillSession:
         review = self.review_feedback
         verdict = "TRUE" if bool(review.get("verdict")) else "FALSE"
         lines = [
-            "# QA-перевірка поточного результату",
-            f"Нода: {review.get('node_title', 'Result')}",
-            f"Вердикт: {verdict}",
+            "# QA review of the current result",
+            f"Node: {review.get('node_title', 'Result')}",
+            f"Verdict: {verdict}",
         ]
         score = review.get("score")
         if score is not None and score != "":
-            lines.append(f"Оцінка: {score}")
+            lines.append(f"Score: {score}")
         reason = str(review.get("reason") or "").strip()
         if reason:
-            lines.append(f"Причина: {reason}")
+            lines.append(f"Reason: {reason}")
         must_fix = review.get("must_fix")
         if isinstance(must_fix, list) and must_fix:
             lines.extend(
-                ["Обов'язкові правки QA:"]
+                ["Required QA fixes:"]
                 + [f"- {item}" for item in must_fix if str(item).strip()]
             )
         candidate = str(review.get("candidate_path") or "").strip()
         if candidate:
-            lines.append(f"Файл результату: {candidate}")
+            lines.append(f"Output file: {candidate}")
         user_note = str(review.get("user_note") or "").strip()
         if user_note:
             lines.extend(
                 [
                     "",
-                    "# Попередні правки користувача — обов'язкові",
+                    "# Previous user instructions are binding",
                     user_note,
                 ]
             )
@@ -244,7 +244,7 @@ class GrillSession:
             lines.extend(
                 [
                     "",
-                    "# Уже ухвалені рішення користувача — не переглядати",
+                    "# Decisions already made by the user must stand",
                     *(
                         f"- {item}"
                         for item in requirements
@@ -254,14 +254,14 @@ class GrillSession:
             )
         transcript = review.get("grill_transcript")
         if isinstance(transcript, list) and transcript:
-            lines.extend(["", "# Попередня розмова GrillMe — не втрачати"])
+            lines.extend(["", "# Keep the previous GrillMe conversation"])
             for item in transcript:
                 if not isinstance(item, dict):
                     continue
                 question = str(item.get("question") or "").strip()
                 answer = str(item.get("answer") or "").strip()
                 if question or answer:
-                    lines.append(f"- Питання: {question}\n  Відповідь: {answer}")
+                    lines.append(f"- Question: {question}\n  Answer: {answer}")
         return "\n".join(lines)
 
     def _ask(self, prompt: str, schema: dict[str, Any]) -> dict[str, Any]:
@@ -271,7 +271,7 @@ class GrillSession:
         run = self.codex.run_agent(
             prompt=prompt,
             developer_instructions=instructions
-            + "\n\nВідповідай лише JSON за схемою:\n"
+            + "\n\nReply only with JSON matching this schema:\n"
             + json.dumps(schema, ensure_ascii=False, indent=2),
             model=self.model,
             sandbox="read-only",
@@ -283,7 +283,7 @@ class GrillSession:
         self._thread_id = run.thread_id or self._thread_id
         parsed = extract_json(run.text)
         if not isinstance(parsed, dict):
-            raise ValueError("Агент GrillMe повернув не JSON")  # noqa: TRY004
+            raise ValueError("GrillMe did not return JSON")  # noqa: TRY004
         return parsed
 
     def next_question(self) -> GrillQuestion | None:
@@ -295,14 +295,14 @@ class GrillSession:
             return GrillQuestion(
                 text=MATERIALS_QUESTION,
                 options=list(MATERIALS_OPTIONS),
-                rationale="Від цієї відповіді залежить увесь наступний промпт",
+                rationale="This answer determines the entire next prompt",
             )
         prompt = (
             f"{self._flow_context()}\n\n"
             f"{self._calibration_text()}\n\n"
             f"{self._review_feedback_text()}\n\n"
-            f"# Що вже з'ясовано\n{self._history_text()}\n\n"
-            "Постав наступне питання або поверни done=true."
+            f"# What we know so far\n{self._history_text()}\n\n"
+            "Ask the next question or return done=true."
         )
         parsed = self._ask(prompt, QUESTION_SCHEMA)
         question_text = str(parsed.get("question", "")).strip()
@@ -335,12 +335,12 @@ class GrillSession:
             prompt = (
                 f"{self._flow_context()}\n\n"
                 f"{self._review_feedback_text()}\n\n"
-                f"# Домовленості з користувачем\n{self._history_text()}\n\n"
-                "Сформуй остаточні правки для ноди, яка отримає результат "
-                "гілки FALSE. Не змінюй Flow і не переписуй вихідні промпти. "
-                "Feedback має бути самодостатньою, конкретною інструкцією: "
-                "поєднай QA must_fix, прямі вказівки користувача та рішення з "
-                "обговорення; усунь суперечності на користь користувача."
+                f"# Decisions agreed with the user\n{self._history_text()}\n\n"
+                "Write the final revision instructions for the node that receives the result "
+                "of the FALSE branch. Do not modify the Flow or rewrite the original prompts. "
+                "Feedback must be specific and self-contained. "
+                "Combine QA must_fix items, direct user instructions and decisions "
+                "from the discussion. Resolve conflicts in favor of the user."
             )
             parsed = self._ask(prompt, REVIEW_FEEDBACK_SCHEMA)
             return GrillOutcome(
@@ -350,25 +350,25 @@ class GrillSession:
         demand = ""
         if self.calibration is not None:
             demand = (
-                f"Промпт завдання {self.calibration.task_id} треба переписати "
-                "обов'язково — саме воно не пройшло перевірку. Решту завдань "
-                "чіпай лише тоді, коли домовленості справді їх стосуються.\n"
+                f"You must rewrite the prompt for task {self.calibration.task_id} "
+                "because it failed review. Change other tasks "
+                "only if the agreed decisions affect them.\n"
             )
             if any(FRESH_START_MARKER in answer for _question, answer in self.history):
                 demand += (
-                    "Користувач вирішив почати спочатку: у промпті має бути "
-                    "явна вказівка не спиратись на вже створені файли, "
-                    "з їхнім переліком. Самі файли не чіпаємо.\n"
+                    "The user chose to start over. The prompt must explicitly "
+                    "instruct the agent to ignore previously created files "
+                    "and list those files. Leave the files themselves unchanged.\n"
                 )
         prompt = (
             f"{self._flow_context()}\n\n"
             f"{self._calibration_text()}\n\n"
-            f"# Домовленості з користувачем\n{self._history_text()}\n\n"
+            f"# Decisions agreed with the user\n{self._history_text()}\n\n"
             f"{demand}"
-            "Перепиши промпти тих завдань, яких стосуються домовленості. "
-            "Не чіпай завдання, яких це не стосується — не включай їх у tasks. "
-            "Збережи мову й структуру оригіналу, додай конкретику. "
-            "У summary стисло перекажи ухвалені рішення."
+            "Rewrite the prompts of tasks affected by the agreed decisions. "
+            "Omit unrelated tasks from tasks and leave them unchanged. "
+            "Keep the original language and structure. Add specific details. "
+            "Summarize the decisions briefly in summary."
         )
         parsed = self._ask(prompt, SUMMARY_SCHEMA)
         tasks = parsed.get("tasks")

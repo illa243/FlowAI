@@ -6,9 +6,10 @@ import time
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
-from typing import Any, Self
+from typing import Any
 
 import pytest
+from typing_extensions import Self
 
 from flowai import codex_adapter
 from flowai import engine as engine_module
@@ -34,12 +35,12 @@ def test_agent_defaults_carry_an_empty_skill_list() -> None:
 def test_old_flow_files_get_the_skill_field() -> None:
     raw = {
         "format_version": 2,
-        "name": "Старий",
+        "name": "Legacy",
         "nodes": [
             {
                 "id": "a" * 32,
                 "kind": "executor",
-                "title": "Виконавець",
+                "title": "Executor",
                 "config": {},
             }
         ],
@@ -55,7 +56,7 @@ def test_build_input_prepends_pinned_skills() -> None:
     adapter = codex_adapter.CodexAdapter()
     adapter._module = openai_codex
     items = adapter._build_input(
-        "текст",
+        "text",
         [],
         [{"name": "image-cutout", "path": "C:/skills/image-cutout"}],
     )
@@ -70,7 +71,7 @@ def test_build_input_without_skills_is_a_plain_string() -> None:
 
     adapter = codex_adapter.CodexAdapter()
     adapter._module = openai_codex
-    assert adapter._build_input("текст", [], []) == "текст"
+    assert adapter._build_input("text", [], []) == "text"
 
 
 @pytest.fixture(autouse=True)
@@ -81,12 +82,12 @@ def _fake_codex(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class Pipeline:
-    """Стандартний конвеєр: Entry → Prompt Reviewer → Executor → Reviewer → Result."""
+    """Default pipeline: Entry → Prompt Reviewer → Executor → Reviewer → Result."""
 
     def __init__(self, workspace: Path, *, with_reviewer_block: bool = False) -> None:
-        self.workflow = Workflow(name="Тестовий Flow", workspace=str(workspace))
+        self.workflow = Workflow(name="Test Flow", workspace=str(workspace))
         self.entry = FlowNode.create("entry")
-        self.entry.config["text"] = "Напиши функцію"
+        self.entry.config["text"] = "Write a function"
         self.improver = FlowNode.create("prompt_reviewer")
         self.improver.config["model"] = "improver-model"
         self.executor = FlowNode.create("executor")
@@ -130,7 +131,7 @@ class Pipeline:
 
 
 def verdict_script(*verdicts: bool, default: bool = True) -> Any:
-    """Рев'ювер відповідає за списком; решта агентів — звичайним текстом."""
+    """The reviewer follows a list of responses. Other agents return plain text."""
     remaining = list(verdicts)
 
     def responder(call: dict[str, Any]) -> str:
@@ -141,17 +142,17 @@ def verdict_script(*verdicts: bool, default: bool = True) -> Any:
                 {
                     "verdict": accepted,
                     "score": 90 if accepted else 30,
-                    "reason": "Все добре" if accepted else "Немає обробки помилок",
-                    "must_fix": [] if accepted else ["Додати обробку помилок"],
+                    "reason": "All good" if accepted else "Missing error handling",
+                    "must_fix": [] if accepted else ["Add error handling"],
                 },
                 ensure_ascii=False,
             )
         if model == "improver-model":
             return json.dumps(
-                {"improved_prompt": "Уточнена задача", "notes": ["додано критерії"]},
+                {"improved_prompt": "Refined task", "notes": ["added criteria"]},
                 ensure_ascii=False,
             )
-        return f"[{model}] результат"
+        return f"[{model}] result"
 
     return responder
 
@@ -209,7 +210,7 @@ def test_cycle_without_result_is_rejected() -> None:
         FlowEdge.create(first.id, second.id),
         FlowEdge.create(second.id, first.id),
     ]
-    assert any("цикл" in error for error in workflow.validate())
+    assert any("cycle" in error for error in workflow.validate())
 
 
 def test_tasks_manager_processes_each_task_and_finishes(
@@ -224,12 +225,12 @@ def test_tasks_manager_processes_each_task_and_finishes(
     manager.config["tasks"] = [
         {
             "id": "task-one",
-            "prompt": "Проаналізуй перше завдання",
+            "prompt": "Analyze the first task",
             "attachments": [str(first_file)],
         },
         {
             "id": "task-two",
-            "prompt": "Виконай друге завдання",
+            "prompt": "Perform the second task",
             "attachments": [str(second_file)],
         },
     ]
@@ -289,10 +290,10 @@ def test_tasks_manager_processes_each_task_and_finishes(
         call for call in codex_adapter.FAKE_CALLS if call["model"] == "reviewer-model"
     ]
     assert len(reviewer_calls) == 2
-    assert "Проаналізуй перше завдання" in reviewer_calls[0]["prompt"]
+    assert "Analyze the first task" in reviewer_calls[0]["prompt"]
     assert reviewer_calls[0]["attachments"][0] == str(first_file)
     assert reviewer_calls[0]["attachments"][1].endswith(".json")
-    assert "Виконай друге завдання" in reviewer_calls[1]["prompt"]
+    assert "Perform the second task" in reviewer_calls[1]["prompt"]
     assert reviewer_calls[1]["attachments"][0] == str(second_file)
     assert reviewer_calls[1]["attachments"][1].endswith(".json")
 
@@ -312,19 +313,19 @@ def test_sidecar_node_cannot_be_wired() -> None:
     watcher = FlowNode.create("work_reviewer")
     workflow.nodes = [entry, watcher]
     workflow.edges = [FlowEdge.create(entry.id, watcher.id)]
-    assert any("не має входів" in error for error in workflow.validate())
+    assert any("has no input ports" in error for error in workflow.validate())
 
 
 def test_format_one_is_rejected_with_a_clear_message() -> None:
     legacy = {
         "format_version": 1,
-        "name": "Старий Flow",
-        "nodes": [{"id": "a", "kind": "input", "title": "Вхід"}],
+        "name": "Legacy Flow",
+        "nodes": [{"id": "a", "kind": "input", "title": "Input"}],
         "edges": [],
     }
     with pytest.raises(UnsupportedFlowFormat) as info:
         Workflow.from_dict(legacy)
-    assert "більше не підтримується" in str(info.value)
+    assert "no longer supported" in str(info.value)
 
 
 def test_round_trip_persistence(tmp_path: Path) -> None:
@@ -381,15 +382,15 @@ def test_structured_must_fix_and_candidate_path_reach_retry_executor(
             "verdict": False,
             "score": 70,
             "candidate_path": str(tmp_path / "candidate.png"),
-            "reason": "Локальна правка",
+            "reason": "Local revision",
             "must_fix": [
                 {
                     "id": "car_shadow",
                     "type": "visual",
                     "bbox": [10, 20, 110, 220],
                     "restore_from": "source.png",
-                    "allowed_change": "лише тінь",
-                    "acceptance": "контур авто незмінний",
+                    "allowed_change": "shadow only",
+                    "acceptance": "preserve the car outline",
                 }
             ],
         },
@@ -397,7 +398,7 @@ def test_structured_must_fix_and_candidate_path_reach_retry_executor(
             "verdict": True,
             "score": 96,
             "candidate_path": str(tmp_path / "candidate.png"),
-            "reason": "Прийнято",
+            "reason": "Accepted",
             "must_fix": [],
         },
     ]
@@ -475,7 +476,7 @@ def test_false_limit_pauses_and_added_attempts_resume_the_run(
     assert request["port"] == "false"
     assert request["used"] == 1
     assert request["limit"] == 1
-    assert "Немає обробки помилок" in request["reason"]
+    assert "Missing error handling" in request["reason"]
     executor_runs_before = checkpoint.iterations[pipeline.executor.id]
 
     resumed = WorkflowRunner(
@@ -485,7 +486,7 @@ def test_false_limit_pauses_and_added_attempts_resume_the_run(
             pipeline.result.id: {
                 "action": "add_attempts",
                 "count": 2,
-                "note": "Не чіпай публічний API",
+                "note": "Keep the public API unchanged",
             }
         },
         run_directory=tmp_path / "runs",
@@ -494,10 +495,10 @@ def test_false_limit_pauses_and_added_attempts_resume_the_run(
 
     assert resumed.outputs[pipeline.result.id].data["verdict"] is True
     assert final.iterations[pipeline.executor.id] > executor_runs_before
-    # Покращувач промпту не запускався вдруге — продовжили з чекпоінта.
+    # Prompt Reviewer did not run twice. Execution resumed from the checkpoint.
     assert final.iterations[pipeline.improver.id] == 1
     assert any(
-        "Не чіпай публічний API" in call["prompt"]
+        "Keep the public API unchanged" in call["prompt"]
         for call in codex_adapter.FAKE_CALLS
         if call["model"] == "executor-model"
     )
@@ -543,7 +544,7 @@ def test_manual_result_feedback_reaches_the_false_branch_executor(
     checkpoint = first.run()
     assert first.outputs[pipeline.result.id].status == "waiting"
 
-    feedback = "Збережи дах і перемалюй лише контур навколо теплиці"
+    feedback = "Preserve the roof and redraw only the outline around the greenhouse"
     events: list[dict[str, Any]] = []
     resumed = WorkflowRunner(
         pipeline.workflow,
@@ -604,7 +605,7 @@ def test_manual_result_feedback_persists_for_later_retries(
 
     first = WorkflowRunner(pipeline.workflow, run_directory=tmp_path / "runs")
     checkpoint = first.run()
-    feedback = "Кіоск і всі логічно пов'язані товари є однією групою"
+    feedback = "Keep the kiosk and all related products in a single group"
 
     second = WorkflowRunner(
         pipeline.workflow,
@@ -863,16 +864,11 @@ def test_required_artifact_must_be_updated_in_the_current_pass(
     runner.run()
 
     assert runner.outputs[executor.id].status == "failed"
-    assert "не оновила артефакт" in runner.outputs[executor.id].error
+    assert "did not update the artifact" in runner.outputs[executor.id].error
 
 
 def test_merge_items_project_uses_the_five_stage_tasks_manager_loop() -> None:
-    project_path = (
-        Path(__file__).resolve().parents[1]
-        / "!_projects"
-        / "Merge_items_generator"
-        / "Merge_items_generator.flowai.json"
-    )
+    project_path = Path(__file__).parent / "fixtures" / "five-stage.flowai.json"
     workflow = load_workflow(project_path)
 
     assert workflow.validate() == []
@@ -961,7 +957,7 @@ def test_runaway_loop_hits_the_step_guard(
     )
     with pytest.raises(Exception) as info:
         runner.run()
-    assert "ліміт кроків" in str(info.value)
+    assert "Step limit" in str(info.value)
 
 
 def test_entry_attachments_reach_the_executor(tmp_path: Path) -> None:
@@ -995,7 +991,7 @@ def test_task_reviewer_uses_the_referenced_criteria_node(
     call = next(
         item for item in codex_adapter.FAKE_CALLS if item["model"] == "reviewer-model"
     )
-    assert "Напиши функцію" in call["prompt"]
+    assert "Write a function" in call["prompt"]
 
 
 def test_task_reviewer_defaults_to_the_improved_prompt(
@@ -1009,7 +1005,7 @@ def test_task_reviewer_defaults_to_the_improved_prompt(
     call = next(
         item for item in codex_adapter.FAKE_CALLS if item["model"] == "reviewer-model"
     )
-    assert "Уточнена задача" in call["prompt"]
+    assert "Refined task" in call["prompt"]
 
 
 def test_non_json_reviewer_answer_pauses_with_invalid_contract(tmp_path: Path) -> None:
@@ -1049,9 +1045,9 @@ def test_work_review_protocol_records_every_iteration(
     protocol = (run_directory / PROTOCOL_NAME).read_text(encoding="utf-8")
     assert pipeline.executor.short_id in protocol
     assert pipeline.entry.short_id in protocol
-    assert protocol.count("### Прохід") >= 7
-    assert "**Промпт**" in protocol
-    assert "Кроки агента" in protocol
+    assert protocol.count("### Pass") >= 7
+    assert "**Prompt**" in protocol
+    assert "Agent steps" in protocol
     assert pipeline.watcher is not None
     assert f"## {pipeline.watcher.short_id}" not in protocol
 
@@ -1088,7 +1084,7 @@ def test_intervention_keeps_the_protocol_across_resume(
 
     checkpoint = WorkflowRunner(pipeline.workflow, run_directory=run_directory).run()
     passes_before = (
-        (run_directory / PROTOCOL_NAME).read_text(encoding="utf-8").count("### Прохід")
+        (run_directory / PROTOCOL_NAME).read_text(encoding="utf-8").count("### Pass")
     )
 
     resumed = WorkflowRunner(
@@ -1102,15 +1098,15 @@ def test_intervention_keeps_the_protocol_across_resume(
     resumed.run()
 
     protocol = (run_directory / PROTOCOL_NAME).read_text(encoding="utf-8")
-    assert protocol.count("### Прохід") > passes_before
+    assert protocol.count("### Pass") > passes_before
 
 
 def test_result_without_verdict_reports_a_clear_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Рев'ювер у графі є, але ребро в Result не несе вердикту."""
+    """The graph has a reviewer, but the edge to Result carries no verdict."""
     monkeypatch.setattr(codex_adapter, "FAKE_RESPONDER", verdict_script(True))
-    workflow = Workflow(name="Без вердикту", workspace=str(tmp_path))
+    workflow = Workflow(name="No verdict", workspace=str(tmp_path))
     entry = FlowNode.create("entry")
     reviewer = FlowNode.create("task_reviewer")
     reviewer.config["model"] = "reviewer-model"
@@ -1127,17 +1123,17 @@ def test_result_without_verdict_reports_a_clear_error(
     runner = WorkflowRunner(workflow, run_directory=tmp_path / "runs")
     runner.run()
     assert runner.outputs[result.id].status == "failed"
-    assert "вердикт" in runner.outputs[result.id].error
+    assert "verdict" in runner.outputs[result.id].error
 
 
 def test_intervention_required_carries_its_request() -> None:
-    error = InterventionRequired({"question": "Що робимо?", "type": "result_limit"})
+    error = InterventionRequired({"question": "What to do?", "type": "result_limit"})
     assert error.request["type"] == "result_limit"
-    assert "Що робимо?" in str(error)
+    assert "What to do?" in str(error)
 
 
 def test_interrupted_turn_raises_instead_of_returning_empty_text() -> None:
-    """Перерваний хід не має тихо ставати успішним результатом ноди."""
+    """An interrupted turn must never silently count as a successful node result."""
 
     class FakeStatus:
         value = "interrupted"
@@ -1208,7 +1204,7 @@ def test_transport_close_restarts_codex_and_requests_a_fresh_thread(
 
     with pytest.raises(codex_adapter.TurnInterrupted) as caught:
         adapter.run_agent(
-            prompt="Перевір результат",
+            prompt="Review the result",
             developer_instructions="",
             model="gpt-5.6-sol",
             sandbox="read-only",
@@ -1237,7 +1233,7 @@ def test_runner_recovers_one_transport_failure_without_configured_retries(
             raise codex_adapter.TurnInterrupted(
                 "transport closed", reset_thread=True
             )
-        return engine_module.NodeResult(node.id, "success", text="QA завершено")
+        return engine_module.NodeResult(node.id, "success", text="QA completed")
 
     monkeypatch.setattr(runner, "_execute_node", execute)
 
@@ -1252,7 +1248,7 @@ def test_runner_recovers_one_transport_failure_without_configured_retries(
     assert calls == 2
     assert node.id not in runner.checkpoint.thread_ids
     retry = next(event for event in events if event["type"] == "node_retry")
-    assert "новому треді" in retry["message"]
+    assert "new thread" in retry["message"]
 
 
 def test_completed_turn_returns_agent_run() -> None:
@@ -1261,11 +1257,11 @@ def test_completed_turn_returns_agent_run() -> None:
 
     class FakeResult:
         status = FakeStatus()
-        final_response = "готово"
+        final_response = "done"
         items: tuple[Any, ...] = ()
 
     run = codex_adapter.agent_run_from_turn(FakeResult(), thread_id="thread-1")
-    assert run.text == "готово"
+    assert run.text == "done"
     assert run.thread_id == "thread-1"
 
 
@@ -1280,19 +1276,19 @@ def test_pause_does_not_interrupt_active_turn(tmp_path: Path) -> None:
             return True
 
     runner._active_codex = FakeCodex()  # type: ignore[assignment]
-    runner.pause("тест")
+    runner.pause("test")
     assert interrupts == []
     assert not runner._resume_event.is_set()
-    runner.resume("тест")
+    runner.resume("test")
     assert runner._resume_event.is_set()
 
 
 def test_tasks_manager_measures_time_per_task(tmp_path: Path) -> None:
-    workflow = Workflow(name="Черга", workspace=str(tmp_path))
+    workflow = Workflow(name="Queue", workspace=str(tmp_path))
     manager = FlowNode.create("tasks_manager")
     manager.config["tasks"] = [
-        {"id": "t1", "prompt": "Перше", "attachments": []},
-        {"id": "t2", "prompt": "Друге", "attachments": []},
+        {"id": "t1", "prompt": "First", "attachments": []},
+        {"id": "t2", "prompt": "Second", "attachments": []},
     ]
     workflow.nodes = [manager]
     runner = WorkflowRunner(workflow)
@@ -1327,7 +1323,7 @@ def test_agent_run_collects_token_usage() -> None:
 
     class FakeResult:
         status = FakeStatus()
-        final_response = "готово"
+        final_response = "done"
         items: tuple[Any, ...] = ()
         usage = FakeUsage()
 
@@ -1354,21 +1350,21 @@ def test_stream_activity_reaches_engine(tmp_path: Path) -> None:
     )
     runner.run()
     activity = [item for item in events if item["type"] == "agent_activity"]
-    assert activity, "Рушій має емітити хід агента"
+    assert activity, "The engine must emit an agent turn"
     assert activity[0]["node_id"]
     assert activity[0]["message"]
 
 
 def test_grill_summary_reaches_prompt_reviewer(tmp_path: Path) -> None:
     pipeline = Pipeline(tmp_path)
-    pipeline.workflow.grill_summary = "Ринок: мобільні ігри"
+    pipeline.workflow.grill_summary = "Market: mobile games"
     pipeline.improver.config["prompt"] = "{{entry_prompt}}\n{{grill_summary}}"
     runner = WorkflowRunner(pipeline.workflow)
     runner.run()
     improver_call = next(
         call for call in codex_adapter.FAKE_CALLS if call["model"] == "improver-model"
     )
-    assert "Ринок: мобільні ігри" in improver_call["prompt"]
+    assert "Market: mobile games" in improver_call["prompt"]
 
 
 def test_result_has_exhausted_port_and_attempt_limit() -> None:
@@ -1402,8 +1398,8 @@ def _task_budget_workflow(
 ) -> tuple[Workflow, FlowNode, FlowNode]:
     manager = FlowNode.create("tasks_manager")
     manager.config["tasks"] = [
-        {"id": "t1", "prompt": "Перше", "attachments": []},
-        {"id": "t2", "prompt": "Друге", "attachments": []},
+        {"id": "t1", "prompt": "First", "attachments": []},
+        {"id": "t2", "prompt": "Second", "attachments": []},
     ]
     executor = FlowNode.create("executor")
     executor.config["model"] = "executor-model"
@@ -1434,7 +1430,7 @@ def _task_budget_workflow(
     if with_exhausted:
         edges.append(FlowEdge.create(result.id, manager.id, "exhausted"))
     workflow = Workflow(
-        name="Бюджет завдань",
+        name="Task budget",
         workspace=str(tmp_path),
         nodes=[manager, executor, reviewer, result],
         edges=edges,
@@ -1450,9 +1446,9 @@ def test_task_exhausts_own_attempt_budget(tmp_path: Path) -> None:
     def always_reject(call: dict[str, Any]) -> str:
         if call["model"] == "reviewer-model":
             return json.dumps(
-                {"verdict": False, "score": 1, "reason": "ні", "must_fix": ["фікс"]}
+                {"verdict": False, "score": 1, "reason": "no", "must_fix": ["fix"]}
             )
-        return "робота"
+        return "work"
 
     codex_adapter.FAKE_RESPONDER = always_reject
     checkpoint = WorkflowRunner(workflow).run()
@@ -1478,14 +1474,14 @@ def test_manual_feedback_does_not_spend_the_managed_task_attempt(
     def always_reject(call: dict[str, Any]) -> str:
         if call["model"] == "reviewer-model":
             return json.dumps(
-                {"verdict": False, "score": 1, "reason": "ні", "must_fix": []}
+                {"verdict": False, "score": 1, "reason": "no", "must_fix": []}
             )
-        return "робота"
+        return "work"
 
     codex_adapter.FAKE_RESPONDER = always_reject
     first = WorkflowRunner(workflow)
     checkpoint = first.run()
-    feedback = "Не розділяй логічну групу на окремі шари"
+    feedback = "Keep the entire logical group on one layer"
 
     resumed = WorkflowRunner(
         workflow,
@@ -1532,13 +1528,13 @@ def test_confirmed_true_result_records_and_forwards_task_transition(
                 {
                     "verdict": True,
                     "score": 100,
-                    "reason": "готово",
+                    "reason": "done",
                     "must_fix": [],
                     "candidate_path": str(candidate),
                 },
                 ensure_ascii=False,
             )
-        return "робота"
+        return "work"
 
     codex_adapter.FAKE_RESPONDER = accept
     first = WorkflowRunner(workflow)
@@ -1583,9 +1579,9 @@ def test_confirmed_true_result_records_and_forwards_task_transition(
     )
     for call in (executor_call, reviewer_call):
         instructions = str(call["developer_instructions"])
-        assert "# Підтверджений перехід Flow" in instructions
+        assert "# Confirmed Flow transition" in instructions
         assert '"task_id": "t1"' in instructions
-        assert "FlowAI вже атомарно застосував" in instructions
+        assert "FlowAI has already applied" in instructions
 
 
 def test_old_completed_true_result_recovers_transition_receipt(
@@ -1682,10 +1678,10 @@ def test_forced_true_from_false_does_not_create_approval_receipt(
     result.config["wait_for_confirmation"] = True
     codex_adapter.FAKE_RESPONDER = lambda call: (
         json.dumps(
-            {"verdict": False, "score": 0, "reason": "ні", "must_fix": []}
+            {"verdict": False, "score": 0, "reason": "no", "must_fix": []}
         )
         if call["model"] == "reviewer-model"
-        else "робота"
+        else "work"
     )
     first = WorkflowRunner(workflow)
     checkpoint = first.run()
@@ -1711,10 +1707,10 @@ def test_stop_while_result_waits_does_not_create_transition_receipt(
     result.config["wait_for_confirmation"] = True
     codex_adapter.FAKE_RESPONDER = lambda call: (
         json.dumps(
-            {"verdict": True, "score": 100, "reason": "так", "must_fix": []}
+            {"verdict": True, "score": 100, "reason": "yes", "must_fix": []}
         )
         if call["model"] == "reviewer-model"
-        else "робота"
+        else "work"
     )
     first = WorkflowRunner(workflow)
     checkpoint = first.run()
@@ -1735,7 +1731,7 @@ def test_old_checkpoint_feedback_is_migrated_for_the_current_task(
     workflow, manager, result = _task_budget_workflow(
         tmp_path, with_exhausted=True
     )
-    feedback = "Групуй кіоск разом із товарами"
+    feedback = "Group the kiosk with its products"
     checkpoint = RunCheckpoint(
         task_progress={manager.id: {"active_task_id": "t1"}},
         history={
@@ -1765,15 +1761,15 @@ def test_without_exhausted_edge_old_dialog_still_fires(tmp_path: Path) -> None:
     result.config["task_attempt_limit"] = 1
     result.config["false_limit"] = 1
     codex_adapter.FAKE_RESPONDER = lambda call: (
-        json.dumps({"verdict": False, "score": 1, "reason": "ні", "must_fix": []})
+        json.dumps({"verdict": False, "score": 1, "reason": "no", "must_fix": []})
         if call["model"] == "reviewer-model"
-        else "робота"
+        else "work"
     )
     checkpoint = WorkflowRunner(workflow).run()
     waiting = [
         item for item in checkpoint.outputs.values() if item.get("status") == "waiting"
     ]
-    assert waiting, "Без жовтого ребра має спрацювати старий діалог ліміту"
+    assert waiting, "Without the yellow edge, the original limit dialog should open"
 
 
 def test_fake_run_records_pinned_skills(tmp_path: Path) -> None:
@@ -1844,7 +1840,7 @@ def test_only_one_calibrator_per_result(tmp_path: Path) -> None:
             FlowEdge.create(pipeline.result.id, stop.id, "false")
         )
     errors = pipeline.workflow.validate()
-    assert any("лише один" in error for error in errors)
+    assert any("only one" in error for error in errors)
 
 
 def test_calibrator_can_continue_to_executor(tmp_path: Path) -> None:
@@ -1878,7 +1874,7 @@ def test_result_cannot_bypass_calibrator_on_false(tmp_path: Path) -> None:
         FlowEdge.create(stop.id, pipeline.executor.id, "out")
     )
     errors = pipeline.workflow.validate()
-    assert any("не повинен вести напряму в Executor" in error for error in errors)
+    assert any("must not lead directly to Executor" in error for error in errors)
 
 
 def test_calibrator_output_only_accepts_executor(tmp_path: Path) -> None:
@@ -1892,4 +1888,4 @@ def test_calibrator_output_only_accepts_executor(tmp_path: Path) -> None:
         FlowEdge.create(stop.id, pipeline.reviewer.id, "out")
     )
     errors = pipeline.workflow.validate()
-    assert any("лише з блоком Executor" in error for error in errors)
+    assert any("only to an Executor node" in error for error in errors)

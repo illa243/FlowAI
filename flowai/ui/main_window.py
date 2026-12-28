@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import ctypes
 import ctypes.wintypes
+import gc
 import json
 import logging
 import sys
@@ -27,15 +28,19 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QAction,
+    QActionGroup,
     QCloseEvent,
     QColor,
     QDesktopServices,
+    QHideEvent,
     QIcon,
     QKeySequence,
     QPainter,
     QPixmap,
+    QShowEvent,
 )
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QDialog,
     QDialogButtonBox,
@@ -66,9 +71,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .. import __version__
 from ..apply_edits import apply_edits, pin_skills
 from ..calibration import CalibrationReport, save_report
-from ..codex_auth import CodexRateLimit, CodexUser, logout_codex_user, read_codex_user
+from ..codex_auth import (
+    CodexRateLimit,
+    CodexUser,
+    logout_codex_user,
+    node_models,
+    read_codex_user,
+)
 from ..engine import RunCheckpoint, WorkflowRunner
 from ..grill import GrillOutcome
 from ..logging_setup import log_paths, record_background_exception
@@ -90,6 +102,7 @@ from ..run_history import (
     create_diagnostic_snapshot,
     find_pending_run,
     load_checkpoint,
+    read_run_events,
     recover_checkpoint_from_run_log,
     save_checkpoint,
 )
@@ -124,24 +137,26 @@ LOG_TRIM_SLACK = 1_000
 MAX_NODE_RESULT_PREVIEW = 4_000
 LAYOUT_SAVE_DELAY_MS = 300
 ACTIVITY_EVENT_MIN_INTERVAL_SECONDS = 0.1
+NODE_STATUS_BY_EVENT = {
+    "node_started": "running",
+    "node_finished": "success",
+    "node_failed": "failed",
+    "node_cancelled": "cancelled",
+    "node_skipped": "skipped",
+    "node_waiting": "waiting",
+    "work_review_started": "running",
+    "work_review_finished": "success",
+    "work_review_failed": "failed",
+}
+# Per-node progress updates the canvas and log directly. Only session-level
+# changes affect the sidebar, workspace actions and inspector lock.
 WORKSPACE_UI_EVENT_TYPES = frozenset(
     {
         "run_started",
-        "node_started",
-        "node_finished",
         "node_failed",
-        "node_cancelled",
-        "node_waiting",
-        "work_review_started",
-        "work_review_finished",
-        "work_review_failed",
-        "ui_plan_frozen",
-        "ui_learning_updated",
         "intervention_required",
         "run_paused",
         "run_resumed",
-        "operation_started",
-        "operation_progress",
         "run_finished",
         "run_failed",
         "run_cancelled",
@@ -162,7 +177,7 @@ class DockWidthHandle(QWidget):
         self.setObjectName("dockWidthHandle")
         self.setFixedWidth(7)
         self.setCursor(Qt.CursorShape.SizeHorCursor)
-        self.setToolTip("Тягніть, щоб змінити ширину. Подвійний клік — на всю ширину")
+        self.setToolTip("Drag to resize. Double-click for full width.")
 
     def mousePressEvent(self, event: Any) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -299,6 +314,69 @@ class ResizableDockWidget(QDockWidget):
             self.layout_geometry_changed.emit()
 
 
+class _RunCollector(QObject):
+    """Keep cyclic collection of PySide wrappers on the GUI thread during runs."""
+
+    def __init__(self, app: QApplication) -> None:
+        super().__init__(app)
+        self.setObjectName("flowaiRunCollector")
+        self._workers = 0
+        self._owns_gc = False
+        self._timer = QTimer(self)
+        self._timer.setInterval(250)
+        self._timer.timeout.connect(self._collect_if_due)
+        app.aboutToQuit.connect(self._restore)
+
+    @classmethod
+    def shared(cls) -> _RunCollector:
+        # gc is interpreter-wide, so overlapping sessions must share one owner.
+        app = QApplication.instance()
+        collector = app.findChild(cls, "flowaiRunCollector")
+        return collector if collector is not None else cls(app)
+
+    def start_thread(self, thread: QThread) -> None:
+        thread.finished.connect(self._thread_done, Qt.ConnectionType.QueuedConnection)
+        self._workers += 1
+        if self._workers == 1 and gc.isenabled():
+            # A worker allocating checkpoints can otherwise start GC in the
+            # middle of a Qt paint call. Reference counting stays enabled.
+            gc.disable()
+            self._owns_gc = True
+            self._timer.start()
+        try:
+            thread.start()
+        except BaseException:
+            self._thread_done()
+            raise
+
+    @Slot()
+    def _collect_if_due(self) -> None:
+        if not self._owns_gc:
+            return
+        counts, limits = gc.get_count(), gc.get_threshold()
+        if not limits[0] or counts[0] < limits[0]:
+            return
+        generation = 0
+        for index in (1, 2):
+            if not limits[index] or counts[index] < limits[index]:
+                break
+            generation = index
+        gc.collect(generation)
+
+    @Slot()
+    def _thread_done(self) -> None:
+        self._workers -= 1
+        if not self._workers:
+            self._restore()
+
+    @Slot()
+    def _restore(self) -> None:
+        if self._owns_gc:
+            self._timer.stop()
+            self._owns_gc = False
+            gc.enable()
+
+
 class RunWorker(QObject):
     message = Signal(str, str, object)
     finished = Signal()
@@ -343,11 +421,12 @@ class RunWorker(QObject):
             record_background_exception(f"workflow session {self.session_id}", exc)
             self.message.emit(self.session_id, "failed", str(exc))
         finally:
-            self.message.emit(self.session_id, "finished", None)
+            # Release the runner's bound callback and its retained checkpoint.
+            self.runner.on_event = None
             self.finished.emit()
 
     def request_stop(
-        self, reason: str = "Flow зупиняє поточну операцію та збереже прогрес"
+        self, reason: str = "Flow is stopping the current operation and will save progress"
     ) -> None:
         self.runner.request_stop(reason)
 
@@ -381,7 +460,7 @@ class AccountWorker(QObject):
                 logout_codex_user()
                 self.completed.emit(self.action, None)
             else:
-                raise ValueError(f"Невідома дія акаунта: {self.action}")
+                raise ValueError(f"Unknown account action: {self.action}")
         except Exception as exc:  # noqa: BLE001 - SDK/process boundary
             self.failed.emit(self.action, str(exc))
 
@@ -408,7 +487,7 @@ def account_avatar_icon(initial: str, *, logged_in: bool) -> QIcon:
 
 def starter_workflow() -> Workflow:
     entry = FlowNode.create("entry", -640, -30)
-    entry.config["text"] = "Опишіть, що потрібно зробити"
+    entry.config["text"] = "Describe what you want to do"
 
     improver = FlowNode.create("prompt_reviewer", -370, -30)
     executor = FlowNode.create("executor", -100, -30)
@@ -431,25 +510,25 @@ def starter_workflow() -> Workflow:
         return edge
 
     edges = [
-        link(entry, improver, "text", "entry_prompt", "промпт"),
-        link(entry, executor, "data.attachments", "attachments", "файли"),
-        link(improver, executor, "text", "prompt", "уточнений промпт"),
-        link(executor, reviewer, "text", "work", "робота"),
-        link(executor, result, "text", "work", "робота"),
-        link(reviewer, result, "data", "review", "вердикт"),
+        link(entry, improver, "text", "entry_prompt", "prompt"),
+        link(entry, executor, "data.attachments", "attachments", "files"),
+        link(improver, executor, "text", "prompt", "refined prompt"),
+        link(executor, reviewer, "text", "work", "work"),
+        link(executor, result, "text", "work", "work"),
+        link(reviewer, result, "data", "review", "verdict"),
     ]
     back = link(
         result,
         executor,
         "data.retry_context",
         "prompt",
-        "структуровані правки",
+        "structured feedback",
         "false",
     )
     edges.append(back)
 
     return Workflow(
-        name="Мій перший Flow",
+        name="My first Flow",
         nodes=[entry, improver, executor, reviewer, result, watcher],
         edges=edges,
     )
@@ -464,13 +543,13 @@ class WorkflowSettingsDialog(AnimatedDialog):
         codex: Any | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Налаштування Flow")
+        self.setWindowTitle("Flow settings")
         self.setMinimumWidth(520)
         self.name_edit = QLineEdit(workflow.name)
         self.workspace_edit = QLineEdit(workflow.workspace)
-        choose = QPushButton("Вибрати…")
+        choose = QPushButton("Choose…")
         choose.clicked.connect(self._choose_workspace)
-        clear_workspace = QPushButton("Прибрати")
+        clear_workspace = QPushButton("Remove")
         clear_workspace.clicked.connect(self.workspace_edit.clear)
         workspace_box = QWidget()
         workspace_layout = QHBoxLayout(workspace_box)
@@ -490,8 +569,8 @@ class WorkflowSettingsDialog(AnimatedDialog):
         additional_layout.setContentsMargins(0, 0, 0, 0)
         additional_layout.addWidget(self.additional_folders_list)
         additional_buttons = QHBoxLayout()
-        add_folder = QPushButton("Додати папку")
-        remove_folder = QPushButton("Прибрати")
+        add_folder = QPushButton("Add folder")
+        remove_folder = QPushButton("Remove")
         add_folder.clicked.connect(self._add_additional_folder)
         remove_folder.clicked.connect(self._remove_additional_folders)
         additional_buttons.addWidget(add_folder)
@@ -499,13 +578,13 @@ class WorkflowSettingsDialog(AnimatedDialog):
         additional_layout.addLayout(additional_buttons)
 
         form = QFormLayout()
-        form.addRow("Назва", self.name_edit)
-        form.addRow("Папка джерел", workspace_box)
-        form.addRow("Додаткові джерела", additional_box)
+        form.addRow("Name", self.name_edit)
+        form.addRow("Source folder", workspace_box)
+        form.addRow("Additional sources", additional_box)
         hint = QLabel(
-            "Тека зі збереженим Flow завжди є єдиною текою для запису. "
-            "Вказані тут зовнішні папки доступні агентам лише як джерела; "
-            "усі нові файли створюються всередині Flow-проєкту."
+            "The folder containing the saved Flow is the only writable directory. "
+            "Agents can read the external folders listed here. "
+            "All new files are created inside the Flow project."
         )
         hint.setWordWrap(True)
         hint.setObjectName("mutedLabel")
@@ -535,7 +614,7 @@ class WorkflowSettingsDialog(AnimatedDialog):
     def _choose_workspace(self) -> None:
         directory = QFileDialog.getExistingDirectory(
             self,
-            "Робоча папка Flow",
+            "Flow workspace",
             self.workspace_edit.text() or str(Path.cwd()),
         )
         if directory:
@@ -544,7 +623,7 @@ class WorkflowSettingsDialog(AnimatedDialog):
     def _add_additional_folder(self) -> None:
         directory = QFileDialog.getExistingDirectory(
             self,
-            "Додаткова папка Flow",
+            "Additional Flow folder",
             self.workspace_edit.text() or str(Path.cwd()),
         )
         if not directory:
@@ -584,8 +663,8 @@ class GeneratedFilesDialog(AnimatedDialog):
 
         layout = QVBoxLayout(self)
         hint = QLabel(
-            "Файли показані в порядку завершення нод. Подвійний клік відкриває "
-            "файл у стандартній програмі."
+            "Files are listed in the order nodes finished. Double-click a file "
+            "to open it in the default application."
         )
         hint.setWordWrap(True)
         hint.setObjectName("mutedLabel")
@@ -594,7 +673,7 @@ class GeneratedFilesDialog(AnimatedDialog):
         self.tree = QTreeWidget()
         self.tree.setObjectName("generatedFilesTree")
         self.tree.setColumnCount(2)
-        self.tree.setHeaderLabels(["Нода / файл", "Повний шлях"])
+        self.tree.setHeaderLabels(["Node / file", "Full path"])
         self.tree.setColumnWidth(0, 310)
         self.tree.setUniformRowHeights(True)
         self.tree.setAlternatingRowColors(False)
@@ -611,7 +690,15 @@ class GeneratedFilesDialog(AnimatedDialog):
         self.refresh_timer = QTimer(self)
         self.refresh_timer.setInterval(600)
         self.refresh_timer.timeout.connect(self.refresh)
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        self.refresh()
         self.refresh_timer.start()
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        self.refresh_timer.stop()
+        super().hideEvent(event)
 
     def refresh(self) -> None:
         signature = json.dumps(
@@ -625,18 +712,18 @@ class GeneratedFilesDialog(AnimatedDialog):
         self._rendered_signature = signature
         self.tree.clear()
         if not self.session.generated_file_groups:
-            empty = QTreeWidgetItem(["Файлів поточного запуску ще немає", ""])
+            empty = QTreeWidgetItem(["No files for this run yet", ""])
             empty.setForeground(0, QColor("#94A3B8"))
             self.tree.addTopLevelItem(empty)
             return
 
         for group in self.session.generated_file_groups:
             node_id = str(group.get("node_id", ""))
-            title = str(group.get("node_title") or "Нода")
+            title = str(group.get("node_title") or "Node")
             iteration = max(1, int(group.get("iteration", 1)))
             color = QColor(str(group.get("color") or "#CBD5E1"))
             heading = QTreeWidgetItem(
-                [f"{title} · ID: {node_id} · прохід {iteration}", ""]
+                [f"{title} · ID: {node_id} · pass {iteration}", ""]
             )
             heading.setToolTip(0, node_id)
             heading_font = heading.font(0)
@@ -650,13 +737,13 @@ class GeneratedFilesDialog(AnimatedDialog):
             ]
             result = [str(path) for path in group.get("result", []) if str(path)]
             if intermediate:
-                self._add_section(heading, "Проміжні файли", intermediate, color)
+                self._add_section(heading, "Intermediate files", intermediate, color)
             self._add_section(
                 heading,
-                "Результат",
+                "Result",
                 result,
                 color,
-                empty_text="Фінальний файл не вказано",
+                empty_text="No final file specified",
             )
             heading.setExpanded(True)
 
@@ -683,7 +770,7 @@ class GeneratedFilesDialog(AnimatedDialog):
             path = Path(raw_path)
             available = path.is_file()
             label = path.name or raw_path
-            full_path = raw_path if available else f"{raw_path}  ·  файл недоступний"
+            full_path = raw_path if available else f"{raw_path}  ·  file unavailable"
             item = QTreeWidgetItem([label, full_path])
             item.setData(0, Qt.ItemDataRole.UserRole, raw_path)
             item.setToolTip(0, raw_path)
@@ -717,11 +804,11 @@ class GeneratedFilesDialog(AnimatedDialog):
 
 
 class ResultLimitDialog(AnimatedDialog):
-    """Гілка блока Result вичерпала ліміт проходів."""
+    """A Result branch reached its pass limit."""
 
     def __init__(self, request: dict[str, Any], parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Ліміт проходів вичерпано")
+        self.setWindowTitle("Pass limit reached")
         self.setMinimumWidth(560)
         self.response: dict[str, Any] | None = None
 
@@ -731,20 +818,20 @@ class ResultLimitDialog(AnimatedDialog):
         other = "FALSE" if port == "TRUE" else "TRUE"
 
         layout = QVBoxLayout(self)
-        heading = QLabel(f"Блок «{request.get('node_title', 'Result')}»")
+        heading = QLabel(f"Node “{request.get('node_title', 'Result')}”")
         heading.setObjectName("sectionTitle")
         layout.addWidget(heading)
 
         summary = QLabel(
-            f"Вибрано гілку <b>{port}</b>. Вона вже пройдена {used} з {limit} разів, "
-            "тому Flow зупинився і чекає на ваше рішення."
+            f"Branch <b>{port}</b> reached its run limit ({used}/{limit}). "
+            "The Flow is waiting for your decision."
         )
         summary.setWordWrap(True)
         layout.addWidget(summary)
 
         reason = str(request.get("reason", "")).strip()
         if reason:
-            layout.addWidget(QLabel("Останній висновок рев'ювера:"))
+            layout.addWidget(QLabel("Latest reviewer feedback:"))
             reason_view = QPlainTextEdit(reason)
             reason_view.setReadOnly(True)
             reason_view.setMaximumHeight(110)
@@ -752,7 +839,7 @@ class ResultLimitDialog(AnimatedDialog):
 
         must_fix = request.get("must_fix")
         if isinstance(must_fix, list) and must_fix:
-            layout.addWidget(QLabel("Структуровані правки must_fix:"))
+            layout.addWidget(QLabel("Structured must_fix items:"))
             fixes_view = QPlainTextEdit(
                 json.dumps(must_fix, ensure_ascii=False, indent=2)
             )
@@ -762,7 +849,7 @@ class ResultLimitDialog(AnimatedDialog):
 
         candidate_path = str(request.get("candidate_path", "")).strip()
         if candidate_path:
-            candidate = QLabel(f"Поточний файл: <u>{candidate_path}</u>")
+            candidate = QLabel(f"Current file: <u>{candidate_path}</u>")
             candidate.setTextInteractionFlags(
                 Qt.TextInteractionFlag.TextSelectableByMouse
             )
@@ -773,26 +860,26 @@ class ResultLimitDialog(AnimatedDialog):
         self.attempts = QSpinBox()
         self.attempts.setRange(1, 20)
         self.attempts.setValue(2)
-        form.addRow("Додати спроб", self.attempts)
+        form.addRow("Add attempts", self.attempts)
         self.note = QPlainTextEdit()
         self.note.setPlaceholderText(
-            "Необов'язково: підкажіть агенту, що саме він робить не так"
+            "Optional guidance on what the agent should change"
         )
         self.note.setMaximumHeight(90)
-        form.addRow("Вказівка агенту", self.note)
+        form.addRow("Agent instructions", self.note)
         layout.addLayout(form)
 
         self.force = QCheckBox(
-            f"Замість цього піти гілкою {other} (без списання ліміту)"
+            f"Take branch {other} instead without using an attempt"
         )
         self.force.toggled.connect(self._force_toggled)
         layout.addWidget(self.force)
 
         buttons = QDialogButtonBox()
         self.continue_button = buttons.addButton(
-            "Продовжити", QDialogButtonBox.ButtonRole.AcceptRole
+            "Continue", QDialogButtonBox.ButtonRole.AcceptRole
         )
-        buttons.addButton("Зупинити Flow", QDialogButtonBox.ButtonRole.RejectRole)
+        buttons.addButton("Stop Flow", QDialogButtonBox.ButtonRole.RejectRole)
         buttons.accepted.connect(self._accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -830,33 +917,33 @@ class RetryAttentionDialog(AnimatedDialog):
         self.qa_contract_request = request.get("type") == "invalid_qa_contract"
         self.contract_errors = [str(item) for item in request.get("errors", [])]
         if self.qa_contract_request:
-            self.setWindowTitle("Перевірка відповіді QA")
+            self.setWindowTitle("QA response review")
 
         layout = QVBoxLayout(self)
-        heading = QLabel(f"Блок «{request.get('node_title', 'Flow')}» потребує уваги")
+        heading = QLabel(f"Node “{request.get('node_title', 'Flow')}” needs attention")
         heading.setObjectName("sectionTitle")
         layout.addWidget(heading)
-        question = QLabel(str(request.get("question") or "Автоматичний retry зупинено"))
+        question = QLabel(str(request.get("question") or "Automatic retry paused"))
         question.setWordWrap(True)
         layout.addWidget(question)
 
         details: list[str] = []
         reason = str(request.get("reason") or "").strip()
         if reason:
-            details.extend(["Причина:", reason, ""])
+            details.extend(["Reason:", reason, ""])
         if self.qa_contract_request:
-            details.extend(["Помилки відповіді QA:", *self.contract_errors, ""])
+            details.extend(["QA response errors:", *self.contract_errors, ""])
             details.extend(
                 [
-                    "Остання відповідь QA (фрагмент):",
-                    str(request.get("invalid_response") or "Відповідь не збережена"),
+                    "Latest QA response (excerpt):",
+                    str(request.get("invalid_response") or "Response was not saved"),
                 ]
             )
         repeated = [
             str(item) for item in request.get("repeated_defect_ids", []) if str(item)
         ]
         if repeated:
-            details.append("Повторні defect ID: " + ", ".join(repeated))
+            details.append("Repeated defect IDs: " + ", ".join(repeated))
         if request.get("regression"):
             regressed = [
                 str(item)
@@ -864,26 +951,26 @@ class RetryAttentionDialog(AnimatedDialog):
                 if str(item)
             ]
             details.append(
-                "Повернулися раніше виправлені defect ID: "
-                + (", ".join(regressed) if regressed else "див. QA details")
+                "Previously fixed defect IDs that returned: "
+                + (", ".join(regressed) if regressed else "see QA details")
             )
         self.details = QPlainTextEdit("\n".join(details).strip())
         self.details.setReadOnly(True)
         self.details.setMinimumHeight(150)
         layout.addWidget(self.details, 1)
 
-        layout.addWidget(QLabel("Додаткова інструкція перед ручним retry:"))
+        layout.addWidget(QLabel("Additional instructions before a manual retry:"))
         self.note = QPlainTextEdit()
         self.note.setMinimumHeight(90)
         layout.addWidget(self.note)
 
         buttons = QDialogButtonBox()
         retry = buttons.addButton(
-            "Повторити QA" if self.qa_contract_request else "Повторити після перевірки",
+            "Retry QA" if self.qa_contract_request else "Retry after review",
             QDialogButtonBox.ButtonRole.AcceptRole,
         )
         retry.setObjectName("primaryButton")
-        buttons.addButton("Зупинити Flow", QDialogButtonBox.ButtonRole.RejectRole)
+        buttons.addButton("Stop Flow", QDialogButtonBox.ButtonRole.RejectRole)
         buttons.accepted.connect(self._retry)
         buttons.rejected.connect(self._stop)
         layout.addWidget(buttons)
@@ -892,10 +979,10 @@ class RetryAttentionDialog(AnimatedDialog):
         note = self.note.toPlainText().strip()
         if self.qa_contract_request:
             note = (
-                "Повторно перевір QA-висновок і поверни узгоджений JSON. "
-                "Попередню відповідь не прийнято через помилки:\n- "
+                "Recheck the QA verdict and return consistent JSON. "
+                "The previous response was rejected for these errors:\n- "
                 + "\n- ".join(self.contract_errors)
-                + ("\n\nДодаткова інструкція користувача:\n" + note if note else "")
+                + ("\n\nAdditional user instructions:\n" + note if note else "")
             )
         self.response = {
             "action": "retry_task",
@@ -928,12 +1015,12 @@ class ResultConfirmationDialog(AnimatedDialog):
         asset_is_psd = Path(candidate_path).suffix.casefold() == ".psd"
         asset_name = "PSD" if asset_is_psd else "Synthesis PNG"
         titles = {
-            "plan_approval": "Підтвердження UI-плану",
-            "variant_selection": "Вибір UI-концепту",
-            "asset_approval": f"Підтвердження {asset_name}",
+            "plan_approval": "Approve UI plan",
+            "variant_selection": "Choose a UI concept",
+            "asset_approval": f"Approve {asset_name}",
         }
         self.setWindowTitle(
-            titles.get(self.confirmation_mode, "Підтвердження проміжного результату")
+            titles.get(self.confirmation_mode, "Approve intermediate result")
         )
         self.setMinimumSize(760, 560)
         self.resize(960, 760)
@@ -944,28 +1031,28 @@ class ResultConfirmationDialog(AnimatedDialog):
         self.plan_editor: QPlainTextEdit | None = None
 
         layout = QVBoxLayout(self)
-        heading = QLabel(f"Блок «{request.get('node_title', 'Result')}»")
+        heading = QLabel(f"Node “{request.get('node_title', 'Result')}”")
         heading.setObjectName("sectionTitle")
         layout.addWidget(heading)
         summaries = {
             "plan_approval": (
-                "Перевірте припущення й завдання. План можна відредагувати як JSON; "
-                "після підтвердження він буде заморожений у checkpoint."
+                "Review the assumptions and tasks. You can edit the plan as JSON. "
+                "Approval freezes it in the checkpoint."
             ),
             "variant_selection": (
-                "Виберіть один концепт для PSD або декілька для створення "
-                "погодженого Synthesis PNG. Якщо не підходить жоден — опишіть правки."
+                "Select one concept for the PSD or several to create "
+                "a combined Synthesis PNG. If none are suitable, describe your revisions."
             ),
             "asset_approval": (
-                f"Перевірте {asset_name}, пов'язані previews/exports і вердикт QA "
-                "перед переходом далі."
+                f"Review {asset_name}, its previews and exports, and the QA verdict "
+                "before continuing."
             ),
         }
         summary = QLabel(
             summaries.get(
                 self.confirmation_mode,
-                "Flow призупинено перед переходом далі. Перегляньте проміжні "
-                "файли, після чого натисніть «Продовжити».",
+                "Flow paused before moving on. Review the intermediate "
+                "files, then click “Continue”.",
             )
         )
         summary.setWordWrap(True)
@@ -973,8 +1060,8 @@ class ResultConfirmationDialog(AnimatedDialog):
 
         verdict = bool(request.get("verdict"))
         verdict_row = QHBoxLayout()
-        verdict_title = QLabel("Вердикт QA:")
-        self.verdict_badge = QLabel("TRUE — прийнято" if verdict else "FALSE — правки")
+        verdict_title = QLabel("QA verdict:")
+        self.verdict_badge = QLabel("TRUE — accepted" if verdict else "FALSE — revise")
         self.verdict_badge.setObjectName(
             "qaVerdictTrue" if verdict else "qaVerdictFalse"
         )
@@ -985,11 +1072,11 @@ class ResultConfirmationDialog(AnimatedDialog):
         task_id = str(request.get("task_id") or "")
         if score is not None and score != "":
             suffix = (
-                " · очікує повторної перевірки"
+                " · awaiting review"
                 if score_status in {"stale", "pending"}
                 else ""
             )
-            prefix = f"Оцінка QA для {task_id}: " if task_id else "Оцінка QA: "
+            prefix = f"QA score for {task_id}: " if task_id else "QA score: "
             score_text = f"{prefix}{score}{suffix}"
         else:
             score_text = ""
@@ -1003,20 +1090,20 @@ class ResultConfirmationDialog(AnimatedDialog):
         delta = request.get("score_delta_explanation")
         if isinstance(delta, dict) and score is not None and score != "":
             if delta.get("kind") == "first_score_for_task":
-                delta_text = "Перша оцінка цього Task; з іншими Tasks не порівнюється."
+                delta_text = "First score for this task. Scores are not compared across tasks."
             else:
                 raw_delta = delta.get("score_delta")
                 delta_text = (
-                    f"Зміна оцінки цього Task: {int(raw_delta):+d}."
+                    f"Score change for this task: {int(raw_delta):+d}."
                     if raw_delta is not None
                     else ""
                 )
                 parts = []
                 for key, label in (
-                    ("fixed_defect_ids", "виправлено"),
-                    ("new_defect_ids", "нові"),
-                    ("regressed_defect_ids", "регресії"),
-                    ("unchanged_defect_ids", "без змін"),
+                    ("fixed_defect_ids", "fixed"),
+                    ("new_defect_ids", "new"),
+                    ("regressed_defect_ids", "regressions"),
+                    ("unchanged_defect_ids", "unchanged"),
                 ):
                     values = [str(item) for item in delta.get(key, []) if str(item)]
                     if values:
@@ -1030,9 +1117,9 @@ class ResultConfirmationDialog(AnimatedDialog):
 
         retry_lines = []
         for key, label in (
-            ("failed_checks", "Потрібно виправити"),
-            ("protected_passed_checks", "Уже PASS — не змінювати"),
-            ("editable_files", "Дозволені файли"),
+            ("failed_checks", "Required fixes"),
+            ("protected_passed_checks", "Already passed — preserve"),
+            ("editable_files", "Allowed files"),
         ):
             values = [str(item) for item in request.get(key, []) if str(item)]
             if values:
@@ -1053,7 +1140,7 @@ class ResultConfirmationDialog(AnimatedDialog):
                 saved_plan_text
                 or json.dumps(plan or {}, ensure_ascii=False, indent=2)
             )
-            layout.addWidget(QLabel("UI project spec і Tasks:"))
+            layout.addWidget(QLabel("UI project spec and tasks:"))
             layout.addWidget(self.plan_editor, 1)
 
         reason = str(request.get("reason", "")).strip()
@@ -1065,21 +1152,21 @@ class ResultConfirmationDialog(AnimatedDialog):
         )
         qa_lines: list[str] = []
         if reason:
-            qa_lines.extend(["Причина QA:", reason])
+            qa_lines.extend(["QA rationale:", reason])
         if fixes:
             if qa_lines:
                 qa_lines.append("")
-            qa_lines.append("Обов'язкові правки QA:")
+            qa_lines.append("Required QA fixes:")
             qa_lines.extend(f"{index}. {item}" for index, item in enumerate(fixes, 1))
         issues = request.get("issues")
         if isinstance(issues, list) and issues:
             if qa_lines:
                 qa_lines.append("")
-            qa_lines.append("Структуровані QA-дефекти:")
+            qa_lines.append("Structured QA issues:")
             for issue in issues:
                 if not isinstance(issue, dict):
                     continue
-                defect_id = str(issue.get("defect_id") or "без ID")
+                defect_id = str(issue.get("defect_id") or "no ID")
                 category = str(issue.get("category") or "")
                 severity = str(issue.get("severity") or "")
                 description = str(
@@ -1090,7 +1177,7 @@ class ResultConfirmationDialog(AnimatedDialog):
                 )
         self.qa_details = QPlainTextEdit("\n".join(qa_lines))
         self.qa_details.setReadOnly(True)
-        self.qa_details.setPlaceholderText("QA не додав текстового пояснення")
+        self.qa_details.setPlaceholderText("QA provided no written explanation")
         self.qa_details.setMinimumHeight(130)
         self.qa_details.setMaximumHeight(230)
         layout.addWidget(self.qa_details)
@@ -1101,7 +1188,7 @@ class ResultConfirmationDialog(AnimatedDialog):
             if str(item).strip()
         ]
         self.user_requirements_label = QLabel(
-            "Активні рішення користувача — мають пріоритет над QA:"
+            "Active user decisions take priority over QA:"
         )
         self.user_requirements = QPlainTextEdit(
             "\n".join(
@@ -1130,7 +1217,7 @@ class ResultConfirmationDialog(AnimatedDialog):
             }
             variants = request.get("variants")
             if isinstance(variants, list):
-                layout.addWidget(QLabel("Варіанти для вибору:"))
+                layout.addWidget(QLabel("Available options:"))
                 for index, variant in enumerate(variants, 1):
                     if not isinstance(variant, dict):
                         continue
@@ -1151,11 +1238,11 @@ class ResultConfirmationDialog(AnimatedDialog):
 
         self.gallery = ResultImageGallery(files, self)
         if self.gallery.paths:
-            layout.addWidget(QLabel("Зображення результату:"))
+            layout.addWidget(QLabel("Output images:"))
             layout.addWidget(self.gallery, 1)
 
         if files:
-            layout.addWidget(QLabel("Проміжні файли:"))
+            layout.addWidget(QLabel("Intermediate files:"))
             self.file_list = QListWidget()
             for path in files:
                 item = QListWidgetItem(Path(path).name)
@@ -1170,13 +1257,13 @@ class ResultConfirmationDialog(AnimatedDialog):
             self.file_list.setMaximumHeight(130)
             layout.addWidget(self.file_list)
 
-        target = str(request.get("feedback_target_title") or "наступна нода")
-        feedback_label = QLabel(f"Ваші правки для «{target}»:")
+        target = str(request.get("feedback_target_title") or "next node")
+        feedback_label = QLabel(f"Your revisions for “{target}”:")
         layout.addWidget(feedback_label)
         self.feedback = QPlainTextEdit()
         self.feedback.setPlaceholderText(
-            "Опишіть, що саме треба змінити. Ваші вказівки матимуть "
-            "пріоритет над рекомендаціями QA."
+            "Describe exactly what should change. Your instructions take "
+            "priority over QA recommendations."
         )
         self.feedback.setMinimumHeight(100)
         self.feedback.setPlainText(str(request.get("feedback_draft") or ""))
@@ -1184,25 +1271,25 @@ class ResultConfirmationDialog(AnimatedDialog):
 
         buttons = QDialogButtonBox()
         accept_labels = {
-            "plan_approval": "Підтвердити план",
-            "variant_selection": "Підтвердити вибір",
-            "asset_approval": f"Прийняти {asset_name}",
+            "plan_approval": "Approve plan",
+            "variant_selection": "Confirm selection",
+            "asset_approval": f"Accept {asset_name}",
         }
         self.continue_button = buttons.addButton(
-            accept_labels.get(self.confirmation_mode, "Продовжити за QA"),
+            accept_labels.get(self.confirmation_mode, "Follow QA verdict"),
             QDialogButtonBox.ButtonRole.AcceptRole,
         )
         self.continue_button.setObjectName("primaryButton")
         self.send_feedback_button = buttons.addButton(
-            "Новий раунд"
+            "New round"
             if self.confirmation_mode == "variant_selection"
-            else "Відправити правки",
+            else "Send revisions",
             QDialogButtonBox.ButtonRole.ActionRole,
         )
         self.send_feedback_button.setEnabled(bool(self.feedback.toPlainText().strip()))
         self.send_feedback_button.clicked.connect(self._send_feedback)
         self.grill_button = buttons.addButton(
-            "Обговорити в GrillMe",
+            "Discuss with GrillMe",
             QDialogButtonBox.ButtonRole.ActionRole,
         )
         self.grill_button.clicked.connect(self._grill)
@@ -1211,16 +1298,16 @@ class ResultConfirmationDialog(AnimatedDialog):
             allow_override = bool(request.get("allow_visual_override", False))
             self.continue_button.setEnabled(False)
             self.override_button = buttons.addButton(
-                "Прийняти visual override",
+                "Accept visual override",
                 QDialogButtonBox.ButtonRole.ActionRole,
             )
             self.override_button.setEnabled(allow_override)
             self.override_button.setToolTip(
-                "Доступно лише коли QA має суб'єктивні visual_preference без "
-                "технічних blocker"
+                "Available only for subjective visual_preference issues with no "
+                "technical blockers"
             )
             self.override_button.clicked.connect(self._override_visual)
-        buttons.addButton("Зупинити Flow", QDialogButtonBox.ButtonRole.RejectRole)
+        buttons.addButton("Stop Flow", QDialogButtonBox.ButtonRole.RejectRole)
         buttons.accepted.connect(self._accept)
         buttons.rejected.connect(self._stop)
         self.feedback.textChanged.connect(
@@ -1240,15 +1327,15 @@ class ResultConfirmationDialog(AnimatedDialog):
             except json.JSONDecodeError as exc:
                 QMessageBox.warning(
                     self,
-                    "Некоректний UI-план",
-                    f"JSON не вдалося прочитати: {exc}",
+                    "Invalid UI plan",
+                    f"Could not parse JSON: {exc}",
                 )
                 return
             if not isinstance(plan, dict) or not isinstance(plan.get("tasks"), list):
                 QMessageBox.warning(
                     self,
-                    "Некоректний UI-план",
-                    "План має бути JSON-об'єктом із масивом tasks.",
+                    "Invalid UI plan",
+                    "The plan must be a JSON object with a tasks array.",
                 )
                 return
             self.response = {
@@ -1261,15 +1348,15 @@ class ResultConfirmationDialog(AnimatedDialog):
             if not selected and not note:
                 QMessageBox.warning(
                     self,
-                    "Потрібне рішення",
-                    "Виберіть варіант або опишіть правки для нового раунду.",
+                    "Decision required",
+                    "Choose an option or describe revisions for another round.",
                 )
                 return
             if len(selected) > 1 and not note:
                 QMessageBox.warning(
                     self,
-                    "Опишіть синтез",
-                    "Для кількох варіантів напишіть, що саме взяти з кожного.",
+                    "Describe the combination",
+                    "When selecting multiple options, say what to take from each one.",
                 )
                 return
             self.response = {
@@ -1389,11 +1476,7 @@ class MainWindow(QMainWindow):
         self.account_worker: AccountWorker | None = None
         self.current_user: CodexUser | None = None
         self.current_run_events: list[dict[str, Any]] = []
-        self.calibration_models = [
-            "gpt-5.6-sol",
-            "gpt-5.6-terra",
-            "gpt-5.6-luna",
-        ]
+        self._result_roots: dict[Path, Path] = {}
         self.intervention_dialog_open = False
         self._close_when_flows_stop = False
         self._system_pause_reasons: set[str] = set()
@@ -1445,20 +1528,20 @@ class MainWindow(QMainWindow):
         self.account_refresh_timer.timeout.connect(self.refresh_account)
         self.account_refresh_timer.start()
         self.statusBar().showMessage(
-            "FlowAI готовий. Виберіть середовище або створіть Flow."
+            "FlowAI is ready. Select a workspace or create a Flow."
         )
 
     def _build_empty_workspace_page(self) -> QWidget:
         page = QWidget()
-        title = QLabel("Виберіть робоче середовище")
+        title = QLabel("Select a workspace")
         title.setObjectName("sectionTitle")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        hint = QLabel("Відкрийте збережений Flow або створіть новий проєкт")
+        hint = QLabel("Open a saved Flow or create a new project")
         hint.setObjectName("mutedLabel")
         hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        open_button = QPushButton("Відкрити Flow")
+        open_button = QPushButton("Open Flow")
         open_button.clicked.connect(self.open_workflow)
-        new_button = QPushButton("Створити новий Flow")
+        new_button = QPushButton("Create new Flow")
         new_button.clicked.connect(self.new_workflow)
         buttons = QHBoxLayout()
         buttons.addStretch()
@@ -1475,19 +1558,19 @@ class MainWindow(QMainWindow):
         return page
 
     def _build_toolbar(self) -> None:
-        toolbar = QToolBar("Основні дії")
+        toolbar = QToolBar("Main actions")
         toolbar.setMovable(False)
         toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.main_toolbar = toolbar
         self.addToolBar(toolbar)
 
-        self.new_action = QAction("Новий", self)
+        self.new_action = QAction("New", self)
         self.new_action.setShortcut(QKeySequence.StandardKey.New)
         self.new_action.triggered.connect(self.new_workflow)
-        self.open_action = QAction("Відкрити", self)
+        self.open_action = QAction("Open", self)
         self.open_action.setShortcut(QKeySequence.StandardKey.Open)
         self.open_action.triggered.connect(self.open_workflow)
-        self.save_action = QAction("Зберегти", self)
+        self.save_action = QAction("Save", self)
         self.save_action.setShortcut(QKeySequence.StandardKey.Save)
         self.save_action.triggered.connect(self.save_workflow)
 
@@ -1505,7 +1588,7 @@ class MainWindow(QMainWindow):
             "Edit Flow", variant="ghost", icon_name="sparkles"
         )
         self.edit_flow_button.setObjectName("editFlowButton")
-        self.edit_flow_button.setToolTip("Змінити вибраний Flow за допомогою AI")
+        self.edit_flow_button.setToolTip("Edit the selected Flow with AI")
         self.edit_flow_button.setDefaultAction(self.edit_flow_action)
         toolbar.addWidget(self.edit_flow_button)
         toolbar.addSeparator()
@@ -1518,11 +1601,11 @@ class MainWindow(QMainWindow):
         self.stop_action = QAction("■ Stop", self)
         self.stop_action.setEnabled(False)
         self.stop_action.triggered.connect(self.stop_workflow)
-        self.discard_progress_action = QAction("Відкинути збережений прогрес", self)
+        self.discard_progress_action = QAction("Discard saved progress", self)
         self.discard_progress_action.setEnabled(False)
         self.discard_progress_action.triggered.connect(self.discard_saved_progress)
         self.recover_progress_action = QAction(
-            "Відновити прогрес з останнього журналу", self
+            "Restore progress from latest log", self
         )
         self.recover_progress_action.setEnabled(False)
         self.recover_progress_action.triggered.connect(
@@ -1536,8 +1619,13 @@ class MainWindow(QMainWindow):
         self.stats_action.triggered.connect(self.show_run_stats)
         self.run_button = AnimatedButton("Run", variant="success", icon_name="play")
         self.run_button.setDefaultAction(self.run_action)
-        self.pause_button = AnimatedButton("Pause", variant="secondary")
+        self.pause_button = AnimatedButton(self.pause_action.text(), variant="secondary")
         self.pause_button.setDefaultAction(self.pause_action)
+        # Switching between Pause and Resume must keep Stop under the cursor.
+        self.pause_button.setMinimumWidth(
+            self.pause_button.fontMetrics().horizontalAdvance("▶ Resume") + 36
+        )
+        self.pause_button.setMinimumHeight(self.run_button.sizeHint().height())
         self.stop_button = AnimatedButton("Stop", variant="danger", icon_name="square")
         self.stop_button.setDefaultAction(self.stop_action)
         self.files_button = AnimatedButton(
@@ -1560,6 +1648,7 @@ class MainWindow(QMainWindow):
         toolbar.addSeparator()
 
         spacer = QWidget()
+        spacer.setObjectName("toolbarSpacer")
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         toolbar.addWidget(spacer)
         self.account_button = QToolButton()
@@ -1583,8 +1672,8 @@ class MainWindow(QMainWindow):
         self.workspace_sidebar.action_requested.connect(self._workspace_action)
         dock = ResizableDockWidget("", self)
         dock.setObjectName("workspacesDock")
-        dock.setAccessibleName("Середовища")
-        dock.setToolTip("Робочі середовища")
+        dock.setAccessibleName("Workspaces")
+        dock.setToolTip("Workspaces")
         dock.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
         dock.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         dock.set_resizable_widget(self.workspace_sidebar)
@@ -1595,8 +1684,8 @@ class MainWindow(QMainWindow):
     def _build_palette(self) -> None:
         dock = ResizableDockWidget("", self)
         dock.setObjectName("nodesDock")
-        dock.setAccessibleName("Ноди")
-        dock.setToolTip("Ноди")
+        dock.setAccessibleName("Nodes")
+        dock.setToolTip("Nodes")
         dock.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
         dock.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         content = QWidget()
@@ -1654,8 +1743,8 @@ class MainWindow(QMainWindow):
     def _build_inspector(self) -> None:
         dock = ResizableDockWidget("Parameters", self)
         dock.setObjectName("inspectorDock")
-        dock.setAccessibleName("Інспектор")
-        dock.setToolTip("Властивості вибраного елемента")
+        dock.setAccessibleName("Inspector")
+        dock.setToolTip("Selected item properties")
         dock.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
         dock.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         dock.set_resizable_widget(self.inspector)
@@ -1668,15 +1757,15 @@ class MainWindow(QMainWindow):
     def _build_log(self) -> None:
         dock = ResizableDockWidget("", self)
         dock.setObjectName("logDock")
-        dock.setAccessibleName("Журнал виконання")
-        dock.setToolTip("Журнал виконання")
+        dock.setAccessibleName("Run log")
+        dock.setToolTip("Run log")
         content = QWidget()
         layout = QVBoxLayout(content)
         layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(4)
         controls = QHBoxLayout()
         controls.addStretch()
-        clear = QPushButton("Очистити")
+        clear = QPushButton("Clear")
         clear.clicked.connect(self._clear_current_log)
         controls.addWidget(clear)
         layout.addLayout(controls)
@@ -1690,49 +1779,61 @@ class MainWindow(QMainWindow):
         dock.sync_resize_mode(Qt.DockWidgetArea.BottomDockWidgetArea)
 
     def _build_menu(self) -> None:
-        file_menu = self.menuBar().addMenu("Файл")
+        file_menu = self.menuBar().addMenu("File")
         file_menu.addAction(self.new_action)
         file_menu.addAction(self.open_action)
         file_menu.addAction(self.save_action)
-        save_as = QAction("Зберегти як…", self)
+        save_as = QAction("Save as…", self)
         save_as.setShortcut(QKeySequence.StandardKey.SaveAs)
         save_as.triggered.connect(self.save_workflow_as)
         file_menu.addAction(save_as)
         file_menu.addSeparator()
-        file_menu.addAction("Вихід", self.close)
+        file_menu.addAction("Exit", self.close)
 
-        edit_menu = self.menuBar().addMenu("Редагування")
-        self.undo_action = QAction("Скасувати", self)
+        edit_menu = self.menuBar().addMenu("Edit")
+        self.undo_action = QAction("Cancel", self)
         self.undo_action.setShortcut(QKeySequence("Ctrl+Z"))
         self.undo_action.triggered.connect(self.undo)
         edit_menu.addAction(self.undo_action)
-        self.redo_action = QAction("Повторити", self)
+        self.redo_action = QAction("Redo", self)
         self.redo_action.setShortcut(QKeySequence("Ctrl+Y"))
         self.redo_action.triggered.connect(self.redo)
         edit_menu.addAction(self.redo_action)
         edit_menu.addSeparator()
-        delete = QAction("Видалити вибране", self)
+        delete = QAction("Delete selection", self)
         delete.setShortcut(QKeySequence.StandardKey.Delete)
         delete.triggered.connect(self.scene.delete_selection)
         edit_menu.addAction(delete)
-        edit_menu.addAction("Показати весь Flow", self._fit_graph)
+        edit_menu.addAction("Fit Flow in view", self._fit_graph)
 
-        self.view_menu = self.menuBar().addMenu("Вигляд")
+        self.view_menu = self.menuBar().addMenu("View")
         for dock, label in (
-            (self.workspace_dock, "Проєкти"),
-            (self.nodes_dock, "Ноди"),
-            (self.inspector_dock, "Властивості"),
-            (self.log_dock, "Журнал виконання"),
+            (self.workspace_dock, "Projects"),
+            (self.nodes_dock, "Nodes"),
+            (self.inspector_dock, "Properties"),
+            (self.log_dock, "Run log"),
         ):
             action = dock.toggleViewAction()
             action.setText(label)
             self.view_menu.addAction(action)
         self.view_menu.addSeparator()
         self.restore_projects_panel_action = self.view_menu.addAction(
-            "Повернути панель проєктів униз", self.restore_projects_panel
+            "Restore project panel to bottom", self.restore_projects_panel
         )
+        motion_menu = self.view_menu.addMenu("Animations")
+        modes = QActionGroup(motion_menu)
+        self.full_motion_action = modes.addAction(motion_menu.addAction("Smooth"))
+        self.reduced_motion_action = modes.addAction(motion_menu.addAction("Minimal"))
+        self.full_motion_action.setCheckable(True)
+        self.reduced_motion_action.setCheckable(True)
+        reduced = self.settings.value("view/reduced_motion", False, type=bool)
+        self.full_motion_action.setChecked(not reduced)
+        self.reduced_motion_action.setChecked(reduced)
+        self.setProperty("reducedMotion", reduced)
+        self.scene.set_reduced_motion(reduced)
+        self.reduced_motion_action.toggled.connect(self._set_reduced_motion)
 
-        run_menu = self.menuBar().addMenu("Запуск")
+        run_menu = self.menuBar().addMenu("Run")
         run_menu.addAction(self.run_action)
         run_menu.addAction(self.pause_action)
         run_menu.addAction(self.stop_action)
@@ -1740,10 +1841,18 @@ class MainWindow(QMainWindow):
         run_menu.addAction(self.recover_progress_action)
         run_menu.addAction(self.discard_progress_action)
 
-        help_menu = self.menuBar().addMenu("Довідка")
-        help_menu.addAction("Відкрити папку логів", self._open_log_directory)
+        help_menu = self.menuBar().addMenu("Help")
+        help_menu.addAction("Open log folder", self._open_log_directory)
         help_menu.addSeparator()
-        help_menu.addAction("Про FlowAI", self.show_about)
+        help_menu.addAction("About FlowAI", self.show_about)
+
+    def _set_reduced_motion(self, enabled: bool) -> None:
+        self.settings.setValue("view/reduced_motion", enabled)
+        self.setProperty("reducedMotion", enabled)
+        self.view.cancel_zoom()
+        self.scene.set_reduced_motion(enabled)
+        self.workspace_sidebar.sync_motion()
+        self.log_panel.sync_motion()
 
     def restore_projects_panel(self) -> None:
         dock = self.workspace_dock
@@ -1777,7 +1886,7 @@ class MainWindow(QMainWindow):
         warning: bool = False,
         actions: list[ToastAction] | None = None,
     ) -> None:
-        """Сповістити поза фокусом: спершу тост, потім трей-балон."""
+        """When unfocused, try a toast first and fall back to a tray notification."""
         if self.isActiveWindow():
             return
         self._notification_target = (session.id, node_id)
@@ -1796,7 +1905,7 @@ class MainWindow(QMainWindow):
 
     @Slot(str, str)
     def _toast_activated(self, tag: str, action: str) -> None:
-        """Підняти FlowAI й відкрити запитану вкладку калібрації."""
+        """Bring FlowAI to the front and open the requested calibration tab."""
         self.calibration_open_tab = 1 if action == "edits" else 0
         self.showNormal()
         self.raise_()
@@ -1820,6 +1929,7 @@ class MainWindow(QMainWindow):
             return
         self.scene.clearSelection()
         item.setSelected(True)
+        self.view.cancel_zoom()
         self.view.centerOn(item)
         self.view.setFocus()
 
@@ -1881,12 +1991,12 @@ class MainWindow(QMainWindow):
             edited = load_workflow(Path(dialog.saved_path))
             errors = edited.validate()
             if errors:
-                raise ValueError("Змінений Flow не валідний:\n" + "\n".join(errors))
+                raise ValueError("The edited Flow is invalid:\n" + "\n".join(errors))
         except Exception as exc:  # noqa: BLE001 - worker/UI file boundary
-            QMessageBox.critical(self, "Не вдалося відкрити змінений Flow", str(exc))
+            QMessageBox.critical(self, "Could not open the edited Flow", str(exc))
             return
         self._apply_ai_edited_workflow(session, edited)
-        self.statusBar().showMessage(f"AI змінив вибраний Flow: {target}", 7000)
+        self.statusBar().showMessage(f"AI updated the selected Flow: {target}", 7000)
 
     def _apply_ai_edited_workflow(
         self, session: WorkspaceSession, edited: Workflow
@@ -1900,7 +2010,7 @@ class MainWindow(QMainWindow):
                 del session.undo_history[:-HISTORY_LIMIT]
         session.redo_history.clear()
         session.workflow = edited
-        session.history_state = copy.deepcopy(current)
+        session.history_state = current
         session.saved_history_state = copy.deepcopy(current)
         session.display_name = edited.name
         session.selected_object = None
@@ -1917,7 +2027,7 @@ class MainWindow(QMainWindow):
     def open_workflow(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self,
-            "Відкрити FlowAI",
+            "Open FlowAI",
             str(self._last_directory()),
             "FlowAI (*.flowai.json);;JSON (*.json)",
         )
@@ -1955,7 +2065,7 @@ class MainWindow(QMainWindow):
         try:
             self.project_path = save_workflow(self.scene.workflow, self.project_path)
         except Exception as exc:  # noqa: BLE001 - filesystem/UI boundary
-            QMessageBox.critical(self, "Не вдалося зберегти Flow", str(exc))
+            QMessageBox.critical(self, "Could not save the Flow", str(exc))
             return False
         self.dirty = False
         session.project_path = self.project_path
@@ -1964,13 +2074,13 @@ class MainWindow(QMainWindow):
         session.dirty = False
         session.load_state = "loaded"
         saved_state = self._workflow_snapshot(self.scene.workflow)
-        session.history_state = copy.deepcopy(saved_state)
+        session.history_state = saved_state
         session.saved_history_state = copy.deepcopy(saved_state)
         self._persist_workspace_registry()
         self._refresh_workspace_sidebar()
         self._update_title()
         self._update_history_actions()
-        self.statusBar().showMessage(f"Збережено: {self.project_path}", 5000)
+        self.statusBar().showMessage(f"Saved: {self.project_path}", 5000)
         return True
 
     def save_workflow_as(self) -> bool:
@@ -1982,7 +2092,7 @@ class MainWindow(QMainWindow):
         )
         path, _ = QFileDialog.getSaveFileName(
             self,
-            "Зберегти FlowAI",
+            "Save FlowAI",
             str(initial),
             "FlowAI (*.flowai.json)",
         )
@@ -2006,12 +2116,16 @@ class MainWindow(QMainWindow):
         if other is not None:
             QMessageBox.warning(
                 self,
-                "Flow уже відкритий",
-                "Інше робоче середовище вже використовує цей файл.",
+                "Flow already open",
+                "Another workspace already uses this file.",
             )
             return False
+        previous = self.project_path
         self.project_path = target
-        return self.save_workflow()
+        if self.save_workflow():
+            return True
+        self.project_path = previous
+        return False
 
     def edit_workflow_settings(self) -> None:
         session = self.current_workspace
@@ -2041,10 +2155,10 @@ class MainWindow(QMainWindow):
         ):
             answer = QMessageBox.question(
                 self,
-                "Продовжити зупинений Flow?",
-                "Цей Flow зупинено на межі ноди, його прогрес збережено.\n\n"
-                "«Так» — продовжити з місця зупинки.\n"
-                "«Ні» — почати спочатку й відкинути збережений прогрес.",
+                "Resume stopped Flow?",
+                "The Flow stopped at a node boundary and saved its progress.\n\n"
+                "“Yes” resumes from where it stopped.\n"
+                "“No” starts over and discards saved progress.",
                 QMessageBox.StandardButton.Yes
                 | QMessageBox.StandardButton.No
                 | QMessageBox.StandardButton.Cancel,
@@ -2055,8 +2169,6 @@ class MainWindow(QMainWindow):
             if answer == QMessageBox.StandardButton.Yes:
                 self.run_workflow(resume=True)
                 return
-            if answer == QMessageBox.StandardButton.No and session.run_directory:
-                clear_checkpoint(Path(session.run_directory))
         if (
             not resume
             and self.isVisible()
@@ -2069,24 +2181,31 @@ class MainWindow(QMainWindow):
                 return
         errors = self.scene.workflow.validate()
         if errors:
-            QMessageBox.warning(self, "Flow потребує виправлення", "\n".join(errors))
+            QMessageBox.warning(self, "The Flow needs changes", "\n".join(errors))
             return
-        full_access = [] if resume else self._full_access_agents()
-        if full_access:
+        approved_ids = {
+            node.id for node in self.scene.workflow.nodes
+            if node.is_agent and node.config.get("sandbox") == "full-access"
+        }
+        full_access = self._full_access_agents()
+        if full_access and (not resume or not approved_ids <= session.approved_full_access):
             answer = QMessageBox.warning(
                 self,
-                "Повний доступ",
-                "Ці агенти матимуть повний доступ до файлової системи:\n\n"
+                "Full access",
+                "These agents will have full file system access:\n\n"
                 + "\n".join(full_access)
-                + "\n\nПродовжити?",
+                + "\n\nContinue?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return
 
-        snapshot = Workflow.from_dict(copy.deepcopy(self.scene.workflow.to_dict()))
+        snapshot = Workflow.from_dict(self.scene.workflow.to_dict())
+        session.approved_full_access = approved_ids
         if not resume:
+            if session.run_state == "stopped" and session.checkpoint and session.run_directory:
+                clear_checkpoint(Path(session.run_directory))
             self.scene.reset_statuses()
             session.node_statuses = self.scene.node_statuses()
             session.node_durations.clear()
@@ -2107,9 +2226,9 @@ class MainWindow(QMainWindow):
             session.pending_intervention = None
             session.run_directory = self._new_run_directory(session)
             self.current_run_events = session.run_events
-            self._append_session_log(session, "▶ Запуск Workflow")
+            self._append_session_log(session, "▶ Starting workflow")
         else:
-            self._append_session_log(session, "▶ Продовження Workflow після відповіді")
+            self._append_session_log(session, "▶ Resuming workflow after a reply")
 
         session.run_state = "running"
         session.stop_requested = False
@@ -2147,6 +2266,7 @@ class MainWindow(QMainWindow):
         )
         worker.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
         thread.finished.connect(worker.deleteLater)
+        thread.finished.connect(self._flow_thread_exited, Qt.ConnectionType.QueuedConnection)
         thread.finished.connect(thread.deleteLater)
         session.run_thread = thread
         session.run_worker = worker
@@ -2160,7 +2280,7 @@ class MainWindow(QMainWindow):
         roots = [workflow.resolved_workspace(session.project_path)]
         watcher.start(roots)
         session.file_watcher = watcher
-        thread.start()
+        _RunCollector.shared().start_thread(thread)
         self._acknowledge_intervention_responses(session, dispatched_responses)
 
     @staticmethod
@@ -2233,9 +2353,9 @@ class MainWindow(QMainWindow):
                 if (
                     QMessageBox.question(
                         self,
-                        "Продовжити уточнення?",
-                        "Промпти оновлено. Запустити GrillMe ще раз "
-                        "із вашими правками?",
+                        "Continue clarification?",
+                        "Prompts updated. Run GrillMe again "
+                        "with your revisions?",
                     )
                     != QMessageBox.StandardButton.Yes
                 ):
@@ -2253,15 +2373,23 @@ class MainWindow(QMainWindow):
             self._run_completed(session_id, payload)
         elif message_type == "failed":
             self._run_failed(session_id, str(payload))
-        elif message_type == "finished":
-            self._run_thread_finished(session_id)
         else:
             LOGGER.warning(
                 "Unknown worker message session=%s type=%s", session_id, message_type
             )
 
+    @Slot()
+    def _flow_thread_exited(self) -> None:
+        # Keep the session busy until Qt has actually left the worker thread.
+        thread = self.sender()
+        if isinstance(thread, QThread):
+            session_id = str(thread.property("flowai_session_id"))
+            session = self._workspace(session_id)
+            if session is not None and session.run_thread is thread:
+                self._run_thread_finished(session_id)
+
     def _full_access_agents(self) -> list[str]:
-        """Назви агентських блоків, які отримають повний доступ до диска."""
+        """Names of agent nodes that will have full disk access."""
         return [
             node.title
             for node in self.scene.workflow.nodes
@@ -2281,29 +2409,29 @@ class MainWindow(QMainWindow):
             return
         if self._is_attention_paused(session):
             self.statusBar().showMessage(
-                "Flow на паузі й очікує на відповідь у ноді Result", 5000
+                "Flow paused and waiting for a response at Result", 5000
             )
             QTimer.singleShot(0, lambda: self._show_pending_intervention(True))
             return
         worker = session.run_worker
         if worker is None:
-            self.statusBar().showMessage("Немає активного Flow для паузи", 4000)
+            self.statusBar().showMessage("No active Flow to pause", 4000)
             return
         if session.run_state == "paused":
             if self._system_pause_reasons:
                 self.statusBar().showMessage(
-                    "Flow призупинено системою; відновлення буде автоматичним", 5000
+                    "The system paused this Flow. It will resume automatically.", 5000
                 )
                 return
-            worker.resume("Flow продовжено користувачем")
+            worker.resume("User resumed the Flow")
             session.run_state = "running"
-            self._append_session_log(session, "▶ Flow продовжено користувачем")
+            self._append_session_log(session, "▶ Flow resumed by the user")
         else:
-            worker.pause("Flow призупинено користувачем")
+            worker.pause("User paused the Flow")
             session.run_state = "paused"
             self._append_session_log(
                 session,
-                "Ⅱ Пауза запитана; активна нода завершить поточний хід",
+                "Ⅱ Pause requested. The active node will finish its current turn.",
             )
         self._update_workspace_actions()
         self._refresh_workspace_sidebar()
@@ -2319,8 +2447,8 @@ class MainWindow(QMainWindow):
             self.scene.set_attention(node_id, False)
         if worker is not None:
             session.stop_pending = True
-            worker.request_stop("Attention закрито зі збереженням прогресу")
-            message = "■ Зупинка призупиненого Flow зі збереженням…"
+            worker.request_stop("Attention closed with progress saved")
+            message = "■ Stopping the paused Flow and saving progress…"
         else:
             session.stop_requested = False
             if session.run_directory is not None and session.checkpoint is not None:
@@ -2330,7 +2458,7 @@ class MainWindow(QMainWindow):
                     project_path=session.project_path,
                     request={},
                 )
-            message = "■ Призупинений Flow зупинено; прогрес збережено"
+            message = "■ Paused Flow stopped. Progress saved."
             self._save_run_log_for_session(session, "stopped")
         self._append_session_log(session, message)
         self._update_workspace_actions()
@@ -2343,9 +2471,9 @@ class MainWindow(QMainWindow):
         if self._is_attention_paused(session):
             answer = QMessageBox.question(
                 self,
-                "Зупинити призупинений Flow?",
-                "STOP збереже checkpoint і дозволить продовжити цей Flow пізніше.\n\n"
-                "Для видалення checkpoint є окрема команда «Відкинути прогрес».",
+                "Stop paused Flow?",
+                "Stop saves a checkpoint so you can resume this Flow later.\n\n"
+                "To delete the checkpoint, use “Discard saved progress”.",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Cancel,
             )
@@ -2354,38 +2482,38 @@ class MainWindow(QMainWindow):
                 self._cancel_attention_flow(session, node_id=node_id)
             return
         if session.run_worker is None:
-            self.statusBar().showMessage("Немає активного Flow для зупинки", 4000)
+            self.statusBar().showMessage("No active Flow to stop", 4000)
             return
         if not session.stop_pending:
-            # STOP перериває поточний turn, але рушій повертає активну ноду
-            # разом із inputs у checkpoint — це не Discard.
+            # Stop interrupts the current turn. The engine returns the active
+            # node and its inputs to the checkpoint for a later resume.
             session.stop_pending = True
             session.run_worker.request_stop()
             if session.run_state == "paused":
-                # request_stop() зняв бар'єр паузи, тож рушій уже не стоїть.
-                # Інакше кнопка так і лишилась би написом «Resume».
+                # request_stop() released the pause barrier, unblocking the engine.
+                # Otherwise the button would still say “Resume”.
                 session.run_state = "running"
             self._append_session_log(
-                session, "■ Перериваємо поточну операцію зі збереженням прогресу…"
+                session, "■ Interrupting the current operation and saving progress…"
             )
             self._update_workspace_actions()
             self._refresh_workspace_sidebar()
             QMessageBox.information(
                 self,
-                "Flow зупиняється",
-                "Поточна операція буде перервана, активна нода повернеться в "
-                "чергу, а Tasks і checkpoint збережуться. Продовжити можна "
-                "одразу або після наступного запуску FlowAI.",
+                "Stopping Flow",
+                "The current operation will be interrupted. The active node will return "
+                "to the queue. Tasks and the checkpoint will be saved. You can resume "
+                "immediately or after restarting FlowAI.",
             )
             return
-        # Повторна команда примусово закриває транспорт, але також лишається
-        # resumable; втрачається лише незавершена відповідь поточного turn.
+        # A second request closes the transport forcibly. The run remains
+        # resumable. Only the unfinished response from this turn is lost.
         answer = QMessageBox.question(
             self,
-            "Перервати зараз?",
-            "Поточна нода ще працює. Перервати її негайно?\n\n"
-            "Незавершена відповідь цієї ноди буде відкинута, але checkpoint і "
-            "Tasks збережуться.",
+            "Interrupt now?",
+            "The current node is still running. Interrupt it immediately?\n\n"
+            "The unfinished response will be discarded. The checkpoint and "
+            "tasks will be saved.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         )
@@ -2393,11 +2521,11 @@ class MainWindow(QMainWindow):
             return
         session.stop_requested = True
         session.run_worker.cancel()
-        self._append_session_log(session, "■ Миттєва зупинка всіх агентів…")
+        self._append_session_log(session, "■ Stopping all agents immediately…")
         self._update_workspace_actions()
         self._refresh_workspace_sidebar()
         self.statusBar().showMessage(
-            "Codex отримав команду перервати активну генерацію"
+            "Asked Codex to interrupt the active generation"
         )
 
     def discard_saved_progress(self) -> None:
@@ -2410,9 +2538,9 @@ class MainWindow(QMainWindow):
             return
         answer = QMessageBox.question(
             self,
-            "Відкинути прогрес Flow?",
-            "Буде видалено лише runtime checkpoint. Створені артефакти на диску "
-            "залишаться. Цю дію неможливо скасувати через Resume.",
+            "Discard Flow progress?",
+            "This deletes only the runtime checkpoint. Generated artifacts stay "
+            "on disk. Resume cannot undo this action.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         )
@@ -2425,7 +2553,7 @@ class MainWindow(QMainWindow):
         session.intervention_responses.clear()
         session.run_state = "idle"
         session.stop_pending = False
-        self._append_session_log(session, "Збережений runtime checkpoint відкинуто")
+        self._append_session_log(session, "Discarded the saved runtime checkpoint")
         self._update_workspace_actions()
         self._refresh_workspace_sidebar()
 
@@ -2447,9 +2575,10 @@ class MainWindow(QMainWindow):
                 if not directory.is_dir():
                     continue
                 checkpoint = recover_checkpoint_from_run_log(
-                    directory / "flowai-run.json"
+                    directory / "flowai-run.json",
+                    project_path=session.project_path.resolve(),
                 )
-                if checkpoint is None:
+                if checkpoint is None or not self._compatible_checkpoint(session, checkpoint):
                     continue
                 has_progress = bool(
                     checkpoint.active_node_id
@@ -2468,9 +2597,9 @@ class MainWindow(QMainWindow):
         if candidate is None:
             QMessageBox.information(
                 self,
-                "Відновлення прогресу",
-                "У журналах цього проєкту немає незавершеного стану, який "
-                "можна безпечно відновити.",
+                "Progress recovery",
+                "The logs for this project contain no unfinished state that "
+                "can be recovered safely.",
             )
             return
 
@@ -2485,11 +2614,11 @@ class MainWindow(QMainWindow):
         )
         answer = QMessageBox.question(
             self,
-            "Відновити прогрес?",
-            f"Журнал: {directory.name}\n"
-            f"Завершених Tasks: {completed}\n"
-            f"Незавершена нода: {active or 'визначиться з черги'}\n\n"
-            "Flow не запуститься автоматично. Після перевірки натисніть Run.",
+            "Restore progress?",
+            f"Log: {directory.name}\n"
+            f"Completed tasks: {completed}\n"
+            f"Unfinished node: {active or 'determined from the queue'}\n\n"
+            "Flow will stay stopped. Review the restored state, then click Run.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         )
@@ -2499,6 +2628,7 @@ class MainWindow(QMainWindow):
         checkpoint.run_state = "stopped_resumable"
         session.checkpoint = checkpoint
         session.run_directory = directory
+        self._restore_run_events(session, directory)
         session.pending_intervention = None
         session.run_state = "stopped"
         save_checkpoint(
@@ -2524,7 +2654,7 @@ class MainWindow(QMainWindow):
         self._restore_runtime_from_checkpoint(session)
         self._append_session_log(
             session,
-            f"■ Прогрес відновлено з журналу {directory.name}; запуск не розпочато",
+            f"■ Restored progress from log {directory.name}. The run has not started.",
         )
         self._update_workspace_actions()
         self._refresh_workspace_sidebar()
@@ -2560,15 +2690,22 @@ class MainWindow(QMainWindow):
         session = self._workspace(session_id)
         if session is None:
             return
-        session.run_events.append(event)
+        # The latest checkpoint is stored separately. Retain event metadata
+        # for Stats and diagnostics without serializing the entire history twice per node.
+        event_type = event.get("type", "event")
+        if event_type == "checkpoint_updated":
+            metadata = event.copy()
+            metadata.pop("checkpoint", None)
+            session.run_events.append(metadata)
+        else:
+            session.run_events.append(event)
         if session.id == self.current_workspace_id:
             self.current_run_events = session.run_events
-        event_type = event.get("type", "event")
         node_id = event.get("node_id")
         if event_type == "checkpoint_updated":
             raw_checkpoint = event.get("checkpoint")
             if isinstance(raw_checkpoint, dict):
-                session.checkpoint = RunCheckpoint.from_dict(raw_checkpoint)
+                session.checkpoint = RunCheckpoint.from_event(raw_checkpoint)
                 if session.run_directory is not None:
                     save_checkpoint(
                         session.run_directory,
@@ -2604,17 +2741,16 @@ class MainWindow(QMainWindow):
             event_type,
             node_id or "-",
         )
-        status_map = {
-            "node_started": "running",
-            "node_finished": "success",
-            "node_failed": "failed",
-            "node_cancelled": "cancelled",
-            "node_skipped": "skipped",
-            "node_waiting": "waiting",
-            "work_review_started": "running",
-            "work_review_finished": "success",
-            "work_review_failed": "failed",
-        }
+        if (
+            event_type == "checkpoint_updated"
+            and not node_id
+            and "port_counts" not in event
+        ):
+            # The record was saved above. A normal checkpoint does not change
+            # node states, routing or controls.
+            if message := event.get("message"):
+                self._append_session_log(session, message)
+            return
         if node_id:
             self._update_node_runtime(session, str(node_id), event_type, event)
         if node_id and event_type == "node_stage":
@@ -2624,8 +2760,8 @@ class MainWindow(QMainWindow):
             session.node_stages[str(node_id)] = (stage, total, stage_name)
             if session.id == self.current_workspace_id:
                 self.scene.set_node_stage(str(node_id), stage, total, stage_name)
-        if node_id and event_type in status_map:
-            session.node_statuses[str(node_id)] = status_map[event_type]
+        if node_id and event_type in NODE_STATUS_BY_EVENT:
+            session.node_statuses[str(node_id)] = NODE_STATUS_BY_EVENT[event_type]
             if session.id == self.current_workspace_id:
                 self.scene.set_node_runtime(
                     str(node_id),
@@ -2633,9 +2769,9 @@ class MainWindow(QMainWindow):
                     session.node_started_at.get(str(node_id)),
                     session.node_duration_history.get(str(node_id), []),
                 )
-                self.scene.set_node_status(str(node_id), status_map[event_type])
+                self.scene.set_node_status(str(node_id), NODE_STATUS_BY_EVENT[event_type])
         counts = event.get("port_counts")
-        if isinstance(counts, dict):
+        if isinstance(counts, dict) and counts != session.port_counts:
             session.port_counts = {
                 str(key): int(value) for key, value in counts.items()
             }
@@ -2663,8 +2799,8 @@ class MainWindow(QMainWindow):
             and session.workflow is not None
         ):
             incoming = session.workflow.incoming(str(node_id))
-            # Спершу — ребро, яким рушій справді розіслав результат. Інакше в
-            # циклі true/false лишалася б підсвіченою гілка минулого проходу.
+            # Prefer the edge the engine actually used to forward the result.
+            # Otherwise a true/false loop could highlight the previous branch.
             source_id, source_port = session.last_dispatch
             active = next(
                 (
@@ -2698,7 +2834,7 @@ class MainWindow(QMainWindow):
             iteration = int(event.get("iteration", 1))
             self._append_session_log(
                 session,
-                f"{prefix}: запуск «{title}» · прохід {iteration}",
+                f"{prefix}: starting “{title}” · pass {iteration}",
                 color=color,
             )
         elif event_type == "node_stage":
@@ -2712,10 +2848,10 @@ class MainWindow(QMainWindow):
             result = event.get("result") or {}
             result_text = self._log_preview(result.get("text", ""))
             files = self._existing_result_files(session, result)
-            file_lines = "" if not files else "\nФайли:\n" + "\n".join(files)
+            file_lines = "" if not files else "\nFiles:\n" + "\n".join(files)
             self._append_session_log(
                 session,
-                f"{prefix}: готово за {result.get('duration_seconds', 0)} с\n"
+                f"{prefix}: completed in {result.get('duration_seconds', 0)} s\n"
                 f"{result_text}{file_lines}",
                 color=color,
                 file_paths=files,
@@ -2724,32 +2860,33 @@ class MainWindow(QMainWindow):
             result = event.get("result") or {}
             self._append_session_log(
                 session,
-                f"{prefix}: помилка — {result.get('error', 'Помилка')}",
+                f"{prefix}: error — {result.get('error', 'Error')}",
                 color=color,
             )
             session.run_state = "failed"
         elif event_type == "node_cancelled":
             self._append_session_log(
-                session, f"{prefix}: виконання перервано", color=color
+                session, f"{prefix}: execution interrupted", color=color
             )
         elif event_type == "node_skipped":
             self._append_session_log(
-                session, f"{prefix}: «{title}» пропущено", color=color
+                session, f"{prefix}: “{title}” skipped", color=color
             )
         elif event_type == "node_waiting":
             self._append_session_log(
-                session, f"{prefix}: очікує на відповідь", color=color
+                session, f"{prefix}: waiting for a reply", color=color
             )
         elif event_type == "node_retry":
             self._append_session_log(
-                session, f"{prefix}: повтор — {message}", color=color
+                session, f"{prefix}: retry — {message}", color=color
             )
         elif event_type == "agent_prompt":
             attachment_count = len(event.get("attachments") or [])
+            noun = "attachment" if attachment_count == 1 else "attachments"
             self._append_session_log(
                 session,
-                f"{prefix}: промпт сформовано; вкладень: {attachment_count}. "
-                "Повний текст зберігається у протоколі запуску.",
+                f"{prefix}: prompt ready with {attachment_count} {noun}. "
+                "The full text is saved in the run log.",
                 color=color,
             )
         elif event_type == "agent_step":
@@ -2799,7 +2936,7 @@ class MainWindow(QMainWindow):
                 )
             self._append_session_log(
                 session,
-                f"{prefix}: ⚠ Потрібне втручання — {message}",
+                f"{prefix}: ⚠ Action required — {message}",
                 color=color,
             )
             if node_id and session.id == self.current_workspace_id:
@@ -2818,7 +2955,7 @@ class MainWindow(QMainWindow):
                 session,
                 f"{prefix}: {message} "
                 f"({event.get('completed_count', 0)}/{event.get('task_count', 0)}"
-                f" · сумарно {total:.1f} с)",
+                f" · total {total:.1f} s)",
                 color=color,
             )
         elif event_type in {"task_exhausted", "calibration_failed"}:
@@ -2878,7 +3015,7 @@ class MainWindow(QMainWindow):
     def _dispatched_port(
         session: WorkspaceSession, node_id: str, event: dict[str, Any]
     ) -> str:
-        """Порт розсилки — те саме правило, що й у WorkflowRunner._dispatch."""
+        """Determine the output port using the same rule as WorkflowRunner._dispatch."""
         workflow = session.workflow
         node = workflow.find(node_id) if workflow is not None else None
         if node is None or node.kind not in {"result", "tasks_manager"}:
@@ -2944,26 +3081,28 @@ class MainWindow(QMainWindow):
             self._refresh_workspace_sidebar()
             return
 
-        stopped = any(
-            event.get("type") == "run_stopped" for event in session.run_events
+        terminal = next(
+            (event.get("type") for event in reversed(session.run_events)
+             if event.get("type") in {
+                 "run_started", "run_stopped", "run_cancelled", "run_failed", "run_finished"
+             }),
+            None,
         )
-        cancelled = not stopped and (
-            session.run_state == "cancelled"
-            or any(event.get("type") == "run_cancelled" for event in session.run_events)
+        stopped = terminal == "run_stopped"
+        cancelled = terminal == "run_cancelled" or (
+            not terminal and session.run_state == "cancelled"
         )
-        failed = session.run_state == "failed" or any(
-            event.get("type") == "run_failed" for event in session.run_events
-        )
+        failed = terminal == "run_failed" or (not terminal and session.run_state == "failed")
         if cancelled:
             session.run_state = "cancelled"
-            status, message = "cancelled", "■ Flow зупинено"
+            status, message = "cancelled", "■ Flow stopped"
         elif stopped:
             session.run_state = "stopped"
             status = "stopped"
-            message = "■ Flow зупинено — прогрес збережено, можна продовжити"
+            message = "■ Flow stopped with progress saved, ready to resume"
         elif failed:
             session.run_state = "failed"
-            status, message = "failed", "■ Flow завершився помилкою"
+            status, message = "failed", "■ Flow failed"
         else:
             failed_tasks = [
                 state
@@ -2974,21 +3113,22 @@ class MainWindow(QMainWindow):
             if failed_tasks:
                 session.run_state = "completed_with_failures"
                 status = "completed_with_failures"
-                message = f"■ Виконано, провалено завдань: {len(failed_tasks)}"
+                message = f"■ Completed with {len(failed_tasks)} failed tasks"
             else:
                 session.run_state = "completed"
-                status, message = "success", "■ Виконання завершено"
+                status, message = "success", "■ Run completed"
             session.unread_result = session.id != self.current_workspace_id
         self._append_session_log(session, message)
         if session.id == self.current_workspace_id:
             self.scene.set_active_edge("")
+            self.scene.set_execution_paused(True)
             self.log_panel.set_activity("", "")
         session.stop_requested = False
         session.stop_pending = False
         if session.run_directory is not None:
             if status == "stopped" and session.checkpoint is not None:
-                # Саме цим зупинка відрізняється від скасування: стан лишається
-                # на диску, тож продовжити можна й після виходу з програми.
+                # Stopping keeps the state on disk so the run can resume
+                # even after the application closes. Canceling clears it.
                 save_checkpoint(
                     session.run_directory,
                     session.checkpoint,
@@ -3012,12 +3152,12 @@ class MainWindow(QMainWindow):
         )
         if session.id == self.current_workspace_id:
             self.statusBar().showMessage(
-                f"{message.removeprefix('■ ')}. Журнал: {log_path}", 9000
+                f"{message.removeprefix('■ ')}. Log: {log_path}", 9000
             )
         if status in {"success", "failed", "completed_with_failures"}:
             self._notify_user(
                 session,
-                "FlowAI: виконання завершено",
+                "FlowAI: run completed",
                 f"{session.display_name}: {message.removeprefix('■ ')}",
                 warning=status in {"failed", "completed_with_failures"},
             )
@@ -3034,22 +3174,23 @@ class MainWindow(QMainWindow):
         session.active_file_iteration = 0
         if session.id == self.current_workspace_id:
             self.scene.set_active_edge("")
+            self.scene.set_execution_paused(True)
             self.log_panel.set_activity("", "")
         session.stop_requested = False
         if session.run_directory is not None:
             clear_checkpoint(session.run_directory)
-        self._append_session_log(session, f"Критична помилка: {message}")
+        self._append_session_log(session, f"Critical error: {message}")
         self._save_run_log_for_session(session, "failed", message)
         LOGGER.error("Workflow failed session=%s: %s", session_id, message)
         self._notify_user(
             session,
-            "FlowAI: помилка виконання",
+            "FlowAI: run failed",
             f"{session.display_name}: {message}",
             warning=True,
         )
         self._refresh_workspace_sidebar()
         if session.id == self.current_workspace_id:
-            QMessageBox.critical(self, "Помилка виконання", message)
+            QMessageBox.critical(self, "Run error", message)
 
     def _run_thread_finished(self, session_id: str) -> None:
         session = self._workspace(session_id)
@@ -3057,6 +3198,7 @@ class MainWindow(QMainWindow):
             return
         if session.file_watcher is not None:
             session.file_watcher.stop()
+            session.file_watcher.deleteLater()
             session.file_watcher = None
         session.run_thread = None
         session.run_worker = None
@@ -3072,30 +3214,30 @@ class MainWindow(QMainWindow):
             assert request is not None
             if request.get("type") == "calibration":
                 report = request.get("report") or {}
-                task = str(report.get("task_title") or "завдання")
+                task = str(report.get("task_title") or "task")
                 feedback_triggered = request.get("trigger") == "user_feedback"
                 self._notify_user(
                     session,
                     (
-                        "FlowAI: Optimizer підготував рекомендації"
+                        "FlowAI: Optimizer recommendations ready"
                         if feedback_triggered
-                        else "FlowAI: рев'ювер відхилив роботу"
+                        else "FlowAI: reviewer rejected the work"
                     ),
                     (
-                        f"{session.display_name}: правки до «{task}» готові до перегляду"
+                        f"{session.display_name}: revisions for “{task}” are ready for review"
                         if feedback_triggered
-                        else f"{session.display_name}: «{task}» повернуто на переробку"
+                        else f"{session.display_name}: “{task}” returned for revision"
                     ),
                     node_id=str(request.get("node_id") or ""),
                     warning=True,
-                    actions=[ToastAction("edits", "Показати правки")],
+                    actions=[ToastAction("edits", "Show revisions")],
                 )
             else:
                 self._notify_user(
                     session,
-                    "FlowAI очікує на підтвердження",
+                    "FlowAI is waiting for confirmation",
                     f"{session.display_name}: "
-                    f"{request.get('question', 'Потрібна відповідь')}",
+                    f"{request.get('question', 'Reply required')}",
                     node_id=str(request.get("node_id") or ""),
                     warning=True,
                 )
@@ -3117,9 +3259,9 @@ class MainWindow(QMainWindow):
             return
         answer = QMessageBox.question(
             self,
-            "Вийти з ChatGPT?",
-            f"Ви дійсно хочете вийти з акаунта «{self.current_user.nickname}»?\n\n"
-            "Це завершить спільну сесію Codex на цьому комп’ютері.",
+            "Sign out of ChatGPT?",
+            f"Are you sure you want to sign out of “{self.current_user.nickname}”?\n\n"
+            "This will end the shared Codex session on this computer.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         )
@@ -3133,11 +3275,11 @@ class MainWindow(QMainWindow):
             self.current_user = dialog.user
             self._update_account_button()
             self.statusBar().showMessage(
-                f"Вхід виконано: {dialog.user.nickname}",
+                f"Signed in as {dialog.user.nickname}",
                 7000,
             )
         elif dialog.error_message:
-            QMessageBox.warning(self, "Не вдалося увійти", dialog.error_message)
+            QMessageBox.warning(self, "Sign-in failed", dialog.error_message)
 
     def refresh_account(self) -> None:
         self._run_account_action("read")
@@ -3147,9 +3289,9 @@ class MainWindow(QMainWindow):
             return
         self.account_button.setEnabled(False)
         if action == "read":
-            self.account_button.setText("Перевіряємо…")
+            self.account_button.setText("Checking…")
         else:
-            self.account_button.setText("Виходимо…")
+            self.account_button.setText("Signing out…")
 
         thread = QThread(self)
         worker = AccountWorker(action)
@@ -3171,16 +3313,16 @@ class MainWindow(QMainWindow):
             self.current_user = result if isinstance(result, CodexUser) else None
         elif action == "logout":
             self.current_user = None
-            self.statusBar().showMessage("Вихід із ChatGPT виконано", 7000)
+            self.statusBar().showMessage("Signed out of ChatGPT", 7000)
         self._update_account_button()
 
     @Slot(str, str)
     def _account_action_failed(self, action: str, message: str) -> None:
         self._update_account_button()
         if action == "logout":
-            QMessageBox.warning(self, "Не вдалося вийти", message)
+            QMessageBox.warning(self, "Could not sign out", message)
         else:
-            self.account_button.setToolTip(f"Не вдалося перевірити Codex: {message}")
+            self.account_button.setToolTip(f"Could not check Codex: {message}")
 
     @Slot()
     def _account_thread_finished(self) -> None:
@@ -3193,9 +3335,9 @@ class MainWindow(QMainWindow):
 
     def _update_account_button(self) -> None:
         if self.current_user is None:
-            self.account_button.setText("Увійти в ChatGPT")
+            self.account_button.setText("Sign in to ChatGPT")
             self.account_button.setIcon(account_avatar_icon("C", logged_in=False))
-            self.account_button.setToolTip("Увійти через обліковий запис ChatGPT")
+            self.account_button.setToolTip("Sign in with your ChatGPT account")
             return
         user = self.current_user
         remaining = user.remaining_percent
@@ -3204,17 +3346,17 @@ class MainWindow(QMainWindow):
         self.account_button.setIcon(account_avatar_icon(user.initial, logged_in=True))
         email_line = user.email
         if remaining is not None:
-            email_line += f" · залишилось {remaining}%"
+            email_line += f" · {remaining}% remaining"
         tooltip_lines = [email_line]
         if user.plan_type:
-            tooltip_lines.append(f"Тариф: {user.plan_type}")
+            tooltip_lines.append(f"Plan: {user.plan_type}")
         if user.rate_limits:
             tooltip_lines.append("")
-            tooltip_lines.append("Ліміти Codex:")
+            tooltip_lines.append("Codex limits:")
             tooltip_lines.extend(
                 self._rate_limit_tooltip(limit) for limit in user.rate_limits
             )
-        tooltip_lines.extend(("", "Натисніть, щоб вийти"))
+        tooltip_lines.extend(("", "Click to sign out"))
         self.account_button.setToolTip("\n".join(tooltip_lines))
 
     @staticmethod
@@ -3223,14 +3365,14 @@ class MainWindow(QMainWindow):
         line = f"{limit.display_name}"
         if duration:
             line += f" · {duration}"
-        line += f": залишилось {limit.remaining_percent}%"
+        line += f": {limit.remaining_percent}% remaining"
         if limit.resets_at is not None:
             try:
                 reset_time = datetime.fromtimestamp(limit.resets_at).astimezone()
             except (OSError, OverflowError, ValueError):
                 pass
             else:
-                line += f" · скидання {reset_time:%d.%m %H:%M}"
+                line += f" · resets {reset_time:%d.%m %H:%M}"
         return line
 
     @staticmethod
@@ -3238,10 +3380,11 @@ class MainWindow(QMainWindow):
         if minutes is None or minutes <= 0:
             return ""
         if minutes % (24 * 60) == 0:
-            return f"{minutes // (24 * 60)} дн."
+            days = minutes // (24 * 60)
+            return "1 day" if days == 1 else f"{days} days"
         if minutes % 60 == 0:
-            return f"{minutes // 60} год."
-        return f"{minutes} хв."
+            return f"{minutes // 60} h"
+        return f"{minutes} min"
 
     @property
     def current_workspace(self) -> WorkspaceSession | None:
@@ -3303,6 +3446,7 @@ class MainWindow(QMainWindow):
             self.view.setTransform(session.canvas_transform)
             self.view.horizontalScrollBar().setValue(session.horizontal_scroll)
             self.view.verticalScrollBar().setValue(session.vertical_scroll)
+            self.scene.sync_view_motion()
         else:
             QTimer.singleShot(0, self._fit_graph)
         if session.selected_object is not None:
@@ -3359,17 +3503,17 @@ class MainWindow(QMainWindow):
         if not session.project_path.exists():
             QMessageBox.warning(
                 self,
-                "Файл не знайдено",
-                f"Не вдалося знайти Flow:\n{session.project_path}",
+                "File not found",
+                f"Could not find Flow:\n{session.project_path}",
             )
             return False
         try:
             session.workflow = load_workflow(session.project_path)
         except UnsupportedFlowFormat as exc:
-            QMessageBox.warning(self, "Формат Flow не підтримується", str(exc))
+            QMessageBox.warning(self, "Unsupported Flow format", str(exc))
             return False
         except Exception as exc:  # noqa: BLE001 - user-supplied workflow file
-            QMessageBox.critical(self, "Не вдалося відкрити Flow", str(exc))
+            QMessageBox.critical(self, "Could not open Flow", str(exc))
             return False
         if session.custom_name:
             session.workflow.name = session.display_name
@@ -3461,7 +3605,13 @@ class MainWindow(QMainWindow):
         if self.saved_geometry:
             self.restoreGeometry(self.saved_geometry)
         if self.saved_window_state:
+            # Old layouts saved an unnamed panel. Qt looks for the same
+            # name when restoring it, even if the panel is hidden.
+            self.main_toolbar.setObjectName(
+                self.settings.value("window_toolbar_name", "", type=str)
+            )
             self.restoreState(self.saved_window_state)
+        self.main_toolbar.setObjectName("mainToolbar")
         for dock in self._resizable_docks():
             dock.sync_resize_mode(self.dockWidgetArea(dock))
         if not self.persist_layout:
@@ -3500,6 +3650,7 @@ class MainWindow(QMainWindow):
         self.layout_save_timer.stop()
         self.settings.setValue("window_geometry", self.saveGeometry())
         self.settings.setValue("window_state", self.saveState())
+        self.settings.setValue("window_toolbar_name", self.main_toolbar.objectName())
         widths = {
             dock.objectName(): dock._horizontal_width
             for dock in self._resizable_docks()
@@ -3556,15 +3707,15 @@ class MainWindow(QMainWindow):
         if session.run_thread is not None:
             QMessageBox.warning(
                 self,
-                "Flow виконується",
-                "Спочатку зупиніть цей Flow і дочекайтеся завершення поточної операції.",
+                "Flow is running",
+                "Stop this Flow and wait for the current operation to finish first.",
             )
             return
         if self._is_attention_paused(session):
             QMessageBox.warning(
                 self,
-                "Flow на паузі",
-                "Надайте відповідь або залиште середовище у списку для продовження пізніше.",
+                "Flow paused",
+                "Reply now or keep the workspace in the list to resume later.",
             )
             return
         if session.dirty:
@@ -3602,8 +3753,8 @@ class MainWindow(QMainWindow):
             return
         name, accepted = QInputDialog.getText(
             self,
-            "Перейменувати блок",
-            "Нова назва:",
+            "Rename node",
+            "New name:",
             text=node.title,
         )
         cleaned = name.strip()
@@ -3620,8 +3771,8 @@ class MainWindow(QMainWindow):
             return
         name, accepted = QInputDialog.getText(
             self,
-            "Перейменувати середовище",
-            "Нова назва:",
+            "Rename workspace",
+            "New name:",
             text=session.display_name,
         )
         cleaned = name.strip()
@@ -3647,7 +3798,7 @@ class MainWindow(QMainWindow):
     def _show_calibration(
         self, session: WorkspaceSession, request: dict[str, Any]
     ) -> None:
-        """Показати причину відхилення та запропоновані правки."""
+        """Show the reason for rejection and proposed edits."""
         workflow = session.workflow
         if workflow is None:
             return
@@ -3671,7 +3822,7 @@ class MainWindow(QMainWindow):
         dialog = CalibrationDialog(
             report,
             self,
-            models=self.calibration_models,
+            models=node_models(),
             default_model=str(
                 model_source.config.get("model", "gpt-5.6-terra")
                 if model_source
@@ -3702,7 +3853,7 @@ class MainWindow(QMainWindow):
             session.pending_intervention = None
             if node_id:
                 self.scene.set_attention(node_id, False)
-            self._append_session_log(session, "■ Flow зупинено користувачем")
+            self._append_session_log(session, "■ Flow stopped by the user")
             self._save_run_log_for_session(session, "cancelled")
             if directory is not None:
                 clear_checkpoint(directory)
@@ -3725,7 +3876,7 @@ class MainWindow(QMainWindow):
                 )
                 if pinned:
                     self._append_session_log(
-                        session, "Закріплено скіли: " + ", ".join(pinned)
+                        session, "Pinned skills: " + ", ".join(pinned)
                     )
             session.dirty = True
             self._mark_dirty()
@@ -3746,7 +3897,7 @@ class MainWindow(QMainWindow):
     def _start_regeneration(
         self, session: WorkspaceSession, dialog: CalibrationDialog
     ) -> None:
-        """Перезібрати промпт з AI, спираючись на звіт калібрації."""
+        """Rebuild the prompt with AI using the calibration report."""
         workflow = session.workflow
         if workflow is None:
             return
@@ -3784,7 +3935,7 @@ class MainWindow(QMainWindow):
             for edge in workflow.outgoing(node_id, "false")
             if (target := workflow.find(edge.target)) is not None
         ]
-        return ", ".join(dict.fromkeys(targets)) or "нода гілки FALSE"
+        return ", ".join(dict.fromkeys(targets)) or "node on the FALSE branch"
 
     @staticmethod
     def _pending_result_requirements(
@@ -3916,26 +4067,26 @@ class MainWindow(QMainWindow):
         transcript = self._normalize_grill_transcript(request.get("grill_transcript"))
         verdict = "TRUE" if bool(request.get("verdict")) else "FALSE"
         lines = [
-            "# GrillMe — правки до результату",
+            "# GrillMe — revisions to the result",
             "",
-            f"Оновлено: {datetime.now().astimezone().isoformat(timespec='seconds')}",
-            f"Стан: {request.get('grill_state', 'in_progress')}",
-            f"Нода: {request.get('node_title', 'Result')}",
-            f"Вердикт QA: {verdict}",
+            f"Updated: {datetime.now().astimezone().isoformat(timespec='seconds')}",
+            f"State: {request.get('grill_state', 'in_progress')}",
+            f"Node: {request.get('node_title', 'Result')}",
+            f"QA verdict: {verdict}",
         ]
         draft = str(request.get("feedback_draft") or "").strip()
         if draft:
-            lines.extend(["", "## Початкові правки користувача", "", draft])
+            lines.extend(["", "## Initial user revisions", "", draft])
         requirements = request.get("user_requirements")
         if isinstance(requirements, list) and requirements:
-            lines.extend(["", "## Активні рішення користувача", ""])
+            lines.extend(["", "## Active user decisions", ""])
             lines.extend(
                 f"{index}. {item}"
                 for index, item in enumerate(requirements, 1)
                 if str(item).strip()
             )
         if transcript:
-            lines.extend(["", "## Розмова", ""])
+            lines.extend(["", "## Conversation", ""])
             for index, item in enumerate(transcript, 1):
                 lines.extend(
                     [
@@ -3947,15 +4098,15 @@ class MainWindow(QMainWindow):
                 )
         summary = str(request.get("grill_summary") or "").strip()
         if summary:
-            lines.extend(["", "## Підсумок", "", summary])
+            lines.extend(["", "## Summary", "", summary])
         feedback = str(request.get("grill_feedback") or "").strip()
         if feedback:
-            lines.extend(["", "## Фінальна інструкція для Flow", "", feedback])
+            lines.extend(["", "## Final instructions for the Flow", "", feedback])
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
         except OSError:
-            LOGGER.exception("Не вдалося зберегти протокол GrillMe у %s", target)
+            LOGGER.exception("Could not save the GrillMe transcript to %s", target)
             return None
         return target
 
@@ -4046,7 +4197,7 @@ class MainWindow(QMainWindow):
                 self.scene.set_attention(node_id, True)
             self._append_session_log(
                 session,
-                "■ GrillMe закрито без відправлення; Flow очікує на правки",
+                "■ GrillMe closed without sending. The Flow is waiting for revisions.",
                 file_paths=[str(record)] if record is not None else None,
             )
             self._refresh_workspace_sidebar()
@@ -4078,7 +4229,7 @@ class MainWindow(QMainWindow):
         self.scene.set_attention(node_id, False)
         self._append_session_log(
             session,
-            "■ Узгоджені в GrillMe правки передано у гілку FALSE",
+            "■ Sent the revisions agreed in GrillMe to the FALSE branch",
             file_paths=[str(record)] if record is not None else None,
         )
         self._refresh_workspace_sidebar()
@@ -4109,7 +4260,7 @@ class MainWindow(QMainWindow):
         }
         if not limit_request and not confirmation_request and not attention_request:
             self._append_session_log(
-                session, f"⚠ Невідомий тип запиту: {request.get('type')}"
+                session, f"⚠ Unknown request type: {request.get('type')}"
             )
             return
         dialog_request = request
@@ -4148,17 +4299,17 @@ class MainWindow(QMainWindow):
                     self.scene.set_attention(node_id, True)
                 self._append_session_log(
                     session,
-                    "■ Вікно Attention закрито; Flow залишається призупиненим"
+                    "■ Attention dialog closed. Flow remains paused."
                     if attention_request
-                    else "■ Вікно результату закрито; Flow залишається призупиненим",
+                    else "■ Result dialog closed. Flow remains paused.",
                 )
                 self.statusBar().showMessage(
-                    "Flow очікує на рішення користувача", 5000
+                    "Flow is waiting for your decision", 5000
                 )
                 self._update_workspace_actions()
                 self._refresh_workspace_sidebar()
                 return
-            # Користувач вибрав «Зупинити Flow».
+            # The user chose “Stop Flow”.
             self._cancel_attention_flow(session, node_id=node_id)
             return
         if not node_id:
@@ -4185,8 +4336,8 @@ class MainWindow(QMainWindow):
             if note:
                 self._append_session_log(
                     session,
-                    "■ Правки користувача передано як пріоритетне правило "
-                    "активного завдання",
+                    "■ User revisions now take priority for "
+                    "the active task",
                 )
         session.intervention_responses[node_id] = dialog.response
         session.pending_intervention = None
@@ -4195,8 +4346,25 @@ class MainWindow(QMainWindow):
         self._refresh_workspace_sidebar()
         self.run_workflow(resume=True)
 
+    @staticmethod
+    def _compatible_checkpoint(session: WorkspaceSession, checkpoint: RunCheckpoint) -> bool:
+        if session.workflow is None:
+            return False
+        ids = {n.id for n in session.workflow.nodes}
+        referenced = set(checkpoint.queue) | set(checkpoint.pending_inputs)
+        referenced.update(checkpoint.outputs)
+        referenced.update(checkpoint.task_progress)
+        if checkpoint.active_node_id:
+            referenced.add(checkpoint.active_node_id)
+        return referenced <= ids
+
+    def _restore_run_events(self, session: WorkspaceSession, directory: Path) -> None:
+        session.run_events = read_run_events(directory / "flowai-run.json") or []
+        if session.id == self.current_workspace_id:
+            self.current_run_events = session.run_events
+
     def _restore_pending_run(self, session: WorkspaceSession) -> None:
-        """Підняти призупинений запуск після перезапуску FlowAI."""
+        """Restore a paused run after restarting FlowAI."""
         if session.project_path is None or session.checkpoint is not None:
             return
         directory = find_pending_run(session.project_path)
@@ -4206,26 +4374,30 @@ class MainWindow(QMainWindow):
         if restored is None:
             return
         checkpoint, request = restored
+        if not self._compatible_checkpoint(session, checkpoint):
+            LOGGER.warning("Checkpoint does not match the Flow graph in %s", directory)
+            return
+        self._restore_run_events(session, directory)
         session.checkpoint = checkpoint
         session.run_directory = directory
         session.pending_intervention = request or None
-        # Запуск, зупинений кнопкою STOP, не має питання до користувача — його
-        # треба просто продовжити, а не показувати як паузу з очікуванням.
+        # A run stopped with Stop has no pending question. Offer to resume
+        # it directly without showing a prompt for input.
         session.run_state = "paused" if session.pending_intervention else "stopped"
         self._restore_runtime_from_checkpoint(session)
         node_id = str(request.get("node_id") or "")
         if node_id and session.id == self.current_workspace_id:
             self.scene.set_attention(node_id, True)
         self._append_session_log(
-            session, f"■ Відновлено призупинений запуск: {directory}"
+            session, f"■ Restored paused run: {directory}"
         )
         self._refresh_workspace_sidebar()
 
     def _restore_runtime_from_checkpoint(self, session: WorkspaceSession) -> None:
-        """Показати на полотні стан перерваного запуску, піднятого з диска.
+        """Display the interrupted run restored from disk on the canvas.
 
-        Без цього після перезапуску FlowAI усі ноди виглядають незапущеними,
-        а менеджер завдань — порожнім, хоча чекпоінт знає і статуси, і прогрес.
+        Otherwise every node looks idle and the task manager looks
+        empty after a restart, even when the checkpoint has progress and states.
         """
         checkpoint = session.checkpoint
         workflow = session.workflow
@@ -4257,11 +4429,11 @@ class MainWindow(QMainWindow):
             detail = str(
                 operation.get("operation")
                 or operation.get("activity")
-                or "активна нода повернута в чергу"
+                or "active node returned to the queue"
             )
             self._append_session_log(
                 session,
-                f"■ До продовження підготовлена нода {resumable_id[:6]}: {detail}",
+                f"■ Node {resumable_id[:6]} is ready to resume: {detail}",
             )
         for node in workflow.nodes_of_kind("tasks_manager"):
             progress = checkpoint.task_progress.get(node.id)
@@ -4283,7 +4455,8 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _workflow_snapshot(workflow: Workflow) -> dict[str, Any]:
-        return copy.deepcopy(workflow.to_dict())
+        # Workflow.to_dict already detaches node configs and edge control points.
+        return workflow.to_dict()
 
     def _initialize_workspace_history(
         self, session: WorkspaceSession, *, saved: bool
@@ -4293,7 +4466,7 @@ class MainWindow(QMainWindow):
         state = self._workflow_snapshot(session.workflow)
         session.undo_history.clear()
         session.redo_history.clear()
-        session.history_state = copy.deepcopy(state)
+        session.history_state = state
         session.saved_history_state = copy.deepcopy(state) if saved else None
 
     def _commit_session_history(self, session: WorkspaceSession) -> None:
@@ -4301,14 +4474,14 @@ class MainWindow(QMainWindow):
             return
         current = self._workflow_snapshot(session.workflow)
         if session.history_state is None:
-            session.history_state = copy.deepcopy(current)
+            session.history_state = current
             return
         if current == session.history_state:
             return
-        session.undo_history.append(copy.deepcopy(session.history_state))
+        session.undo_history.append(session.history_state)
         if len(session.undo_history) > HISTORY_LIMIT:
             del session.undo_history[:-HISTORY_LIMIT]
-        session.history_state = copy.deepcopy(current)
+        session.history_state = current
         session.redo_history.clear()
 
     def _commit_current_history(self) -> None:
@@ -4359,7 +4532,7 @@ class MainWindow(QMainWindow):
         target = session.undo_history.pop()
         session.redo_history.append(current)
         self._apply_history_state(session, target)
-        self.statusBar().showMessage("Останню зміну скасовано", 2500)
+        self.statusBar().showMessage("Last change undone", 2500)
 
     def redo(self) -> None:
         session = self.current_workspace
@@ -4374,7 +4547,7 @@ class MainWindow(QMainWindow):
         target = session.redo_history.pop()
         session.undo_history.append(current)
         self._apply_history_state(session, target)
-        self.statusBar().showMessage("Зміну повторено", 2500)
+        self.statusBar().showMessage("Change redone", 2500)
 
     def _update_history_actions(self) -> None:
         if not hasattr(self, "undo_action"):
@@ -4384,6 +4557,7 @@ class MainWindow(QMainWindow):
         has_pending_change = bool(
             available
             and session
+            and not session.undo_history
             and session.workflow is not None
             and session.history_state is not None
             and self._workflow_snapshot(session.workflow) != session.history_state
@@ -4444,6 +4618,9 @@ class MainWindow(QMainWindow):
 
     def _update_workspace_actions(self) -> None:
         session = self.current_workspace
+        self.scene.set_execution_paused(
+            bool(session and session.run_state not in {"running", "idle"})
+        )
         loaded = session is not None and session.is_loaded
         running = bool(session and session.run_thread is not None)
         attention_paused = bool(session and self._is_attention_paused(session))
@@ -4504,8 +4681,8 @@ class MainWindow(QMainWindow):
             return True
         answer = QMessageBox.question(
             self,
-            "Незбережені зміни",
-            "Зберегти зміни перед продовженням?",
+            "Unsaved changes",
+            "Save changes before continuing?",
             QMessageBox.StandardButton.Save
             | QMessageBox.StandardButton.Discard
             | QMessageBox.StandardButton.Cancel,
@@ -4524,10 +4701,12 @@ class MainWindow(QMainWindow):
 
     def _fit_graph(self) -> None:
         if self.current_workspace is not None and self.scene.items():
+            self.view.cancel_zoom()
             self.view.fitInView(
                 self.scene.itemsBoundingRect().adjusted(-80, -80, 80, 80),
                 Qt.AspectRatioMode.KeepAspectRatio,
             )
+            self.scene.sync_view_motion()
 
     def _clear_current_log(self) -> None:
         self.log_panel.clear()
@@ -4572,7 +4751,7 @@ class MainWindow(QMainWindow):
         intermediate.append(path)
         self._append_session_log(
             session,
-            f"Проміжний файл: {path}",
+            f"Intermediate file: {path}",
             color=str(group.get("color") or ""),
             file_paths=[path],
         )
@@ -4585,7 +4764,7 @@ class MainWindow(QMainWindow):
         color: str = "",
         file_paths: list[str] | None = None,
     ) -> None:
-        timestamp = datetime.now().astimezone().strftime("%H:%M:%S")
+        timestamp = time.strftime("%H:%M:%S")
         log_entry = {
             "timestamp": timestamp,
             "text": text,
@@ -4593,8 +4772,8 @@ class MainWindow(QMainWindow):
             "file_paths": list(file_paths or []),
         }
         session.log_entries.append(log_entry)
-        # Обрізаємо із запасом, щоб зріз траплявся раз на LOG_TRIM_SLACK подій,
-        # а не на кожній. Панель дописує запис і ніколи не перемальовує журнал.
+        # Trim with slack so the log is sliced only every LOG_TRIM_SLACK events.
+        # The panel appends each entry without rebuilding the log.
         if len(session.log_entries) > MAX_UI_LOG_ENTRIES + LOG_TRIM_SLACK:
             del session.log_entries[:-MAX_UI_LOG_ENTRIES]
         if session.id == self.current_workspace_id:
@@ -4609,19 +4788,31 @@ class MainWindow(QMainWindow):
         node = workflow.find(node_id) if workflow is not None and node_id else None
         return NODE_COLORS.get(node.kind, "#CBD5E1") if node is not None else ""
 
-    @staticmethod
+    def _result_root(self, session: WorkspaceSession) -> Path:
+        workflow, project = session.workflow, session.project_path
+        if workflow is None:
+            return Path.cwd()
+        if project is None or not project.is_absolute():
+            return workflow.resolved_workspace(project)
+        # Qt can deliver many signals in one event loop cycle. Cache only the base
+        # directory until the next cycle. Always check file existence and contents.
+        root = self._result_roots.get(project)
+        if root is None:
+            root = workflow.resolved_workspace(project)
+            if not self._result_roots:
+                QTimer.singleShot(0, self._result_roots.clear)
+            self._result_roots[project] = root
+        return root
+
     def _existing_result_files(
-        session: WorkspaceSession, result: dict[str, Any]
+        self, session: WorkspaceSession, result: dict[str, Any]
     ) -> list[str]:
-        workflow = session.workflow
-        workspace = (
-            workflow.resolved_workspace(session.project_path)
-            if workflow is not None
-            else Path.cwd()
-        )
-        found: list[str] = []
+        workspace: Path | None = None
+        checked: set[str] = set()
+        found: dict[str, None] = {}
 
         def visit(value: Any) -> None:
+            nonlocal workspace
             if isinstance(value, dict):
                 for nested in value.values():
                     visit(nested)
@@ -4630,22 +4821,29 @@ class MainWindow(QMainWindow):
                 for nested in value:
                     visit(nested)
                 return
-            if not isinstance(value, str) or not value.strip() or len(value) > 2048:
+            if not isinstance(value, str) or len(value) > 2048:
                 return
-            candidate = Path(value.strip()).expanduser()
-            if not candidate.is_absolute():
-                candidate = workspace / candidate
+            text = value.strip()
+            if not text or text in checked or "\0" in text:
+                return
+            checked.add(text)
             try:
-                candidate = candidate.resolve()
-                exists = candidate.is_file()
-            except OSError:
+                candidate = Path(text).expanduser()
+                if not candidate.is_absolute():
+                    if workspace is None:
+                        workspace = self._result_root(session)
+                    candidate = workspace / candidate
+                # Most result strings are ordinary prose. Resolve aliases
+                # only for actual files, once per distinct input string.
+                if not candidate.is_file():
+                    return
+                path = str(candidate.resolve())
+            except (OSError, RuntimeError, ValueError):
                 return
-            path = str(candidate)
-            if exists and path not in found:
-                found.append(path)
+            found[path] = None
 
         visit(result.get("data"))
-        return found
+        return list(found)
 
     def _record_generated_file_group(
         self, session: WorkspaceSession, event: dict[str, Any]
@@ -4664,17 +4862,24 @@ class MainWindow(QMainWindow):
         generated = self._existing_result_files(
             session, {"data": data_dict.get("_generated_files", [])}
         )
-        attachment_paths: list[str] = []
-        for previous in reversed(session.run_events):
-            if (
-                previous.get("type") == "agent_prompt"
-                and str(previous.get("node_id") or "") == node_id
-            ):
-                attachment_paths = self._existing_result_files(
-                    session, {"data": previous.get("attachments", [])}
-                )
-                break
-        generated = [path for path in generated if path not in attachment_paths]
+        if generated:
+            for previous in reversed(session.run_events):
+                if (
+                    previous.get("type") == "agent_prompt"
+                    and str(previous.get("node_id") or "") == node_id
+                ):
+                    attachments = self._existing_result_files(
+                        session, {"data": previous.get("attachments", [])}
+                    )
+                    excluded = set(attachments)
+                    generated = [path for path in generated if path not in excluded]
+                    break
+        if (
+            not generated
+            and node.kind not in {"executor", "result"}
+            and event.get("type") != "work_review_finished"
+        ):
+            return
 
         final_values: list[Any] = []
         if node.kind == "executor":
@@ -4774,7 +4979,8 @@ class MainWindow(QMainWindow):
         if len(text) <= limit:
             return text
         omitted = len(text) - limit
-        return f"{text[:limit]}\n… [скорочено {omitted} символів]"
+        unit = "character" if omitted == 1 else "characters"
+        return f"{text[:limit]}\n… [{omitted} {unit} omitted]"
 
     def _finalize_running_runtimes(self, session: WorkspaceSession) -> None:
         now = time.monotonic()
@@ -4804,6 +5010,7 @@ class MainWindow(QMainWindow):
         payload = {
             "workflow": session.display_name,
             "workspace_id": session.id,
+            "project_path": str(session.project_path.resolve()) if session.project_path else "",
             "status": status,
             "error": error,
             "events": session.run_events,
@@ -4820,10 +5027,10 @@ class MainWindow(QMainWindow):
         paths = log_paths()
         QMessageBox.about(
             self,
-            "Про FlowAI",
-            "FlowAI 0.3\n\nЛокальний візуальний редактор автоматичних Codex-агентів. "
-            "Працює через ваш вхід у ChatGPT без OpenAI API-ключа.\n\n"
-            f"Логи: {paths.directory}",
+            "About FlowAI",
+            f"FlowAI {__version__}\n\nLocal visual editor for automated Codex workflows. "
+            "Uses your ChatGPT sign-in without a separate OpenAI API key.\n\n"
+            f"Logs: {paths.directory}",
         )
 
     def _open_log_directory(self) -> None:
@@ -4832,8 +5039,8 @@ class MainWindow(QMainWindow):
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(directory))):
             QMessageBox.warning(
                 self,
-                "Не вдалося відкрити папку",
-                f"Папка логів: {directory}",
+                "Could not open folder",
+                f"Log folder: {directory}",
             )
 
     def nativeEvent(self, event_type: Any, message: Any) -> tuple[bool, int]:
@@ -4860,14 +5067,14 @@ class MainWindow(QMainWindow):
             return
 
         if is_paused:
-            message = "ПК переходить у сон — Flow продовжиться після пробудження"
+            message = "Computer going to sleep. The Flow will continue after wake-up."
             for session in self.workspace_sessions:
                 if session.run_worker is None or session.run_state != "running":
                     continue
                 session.run_worker.pause(message)
                 session.run_state = "paused"
         else:
-            message = "ПК прокинувся — виконання Flow триває"
+            message = "Computer awake. The Flow is running."
             for session in self.workspace_sessions:
                 if (
                     session.run_worker is None
@@ -4894,9 +5101,9 @@ class MainWindow(QMainWindow):
         if running_sessions:
             answer = QMessageBox.question(
                 self,
-                "Flow виконується",
-                "Зупинити активні Flow зі збереженням checkpoint і закрити "
-                "програму після завершення зупинки?\n\n"
+                "Flow is running",
+                "Stop active Flows, save their checkpoints and close "
+                "the app when all Flows have stopped?\n\n"
                 + "\n".join(session.display_name for session in running_sessions),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Cancel,
@@ -4908,11 +5115,11 @@ class MainWindow(QMainWindow):
                         continue
                     session.stop_pending = True
                     session.run_worker.request_stop(
-                        "FlowAI закривається: зупинка зі збереженням progress"
+                        "FlowAI is closing. Stopping runs and saving progress."
                     )
                     self._append_session_log(
                         session,
-                        "■ Закриття програми: перериваємо операцію та зберігаємо checkpoint…",
+                        "■ Closing the app. Interrupting the operation and saving the checkpoint.…",
                     )
                 self._update_workspace_actions()
                 self._refresh_workspace_sidebar()

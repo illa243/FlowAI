@@ -1,8 +1,8 @@
-"""Що саме рушій вважає робочим матеріалом проєкту.
+"""Which files the engine considers project material.
 
-Оточення агента — віртуальне середовище й кеш пакетів — не є артефактами.
-Поки вони рахуються за такі, кожна read-only нода хешує сотні мегабайтів
-чужих файлів, а `uv pip` виглядає як порушення пісочниці.
+Virtual environments and package caches belong to the agent environment.
+Treating them as artifacts makes every read-only node hash hundreds of
+megabytes of unrelated files and makes `uv pip` look like a sandbox violation.
 """
 
 from __future__ import annotations
@@ -67,7 +67,7 @@ def test_the_same_bytes_keep_the_same_packet_hash_after_a_touch(
     second = qa_packet(root, [str(target)], task_id="t1", attempt_id="attempt-001")
 
     assert first["files"][0]["mtime_ns"] != second["files"][0]["mtime_ns"], (
-        "тест має порівнювати саме різні mtime"
+        "the test must compare different modification times"
     )
     assert first["packet_hash"] == second["packet_hash"]
 
@@ -83,7 +83,7 @@ def test_an_unchanged_result_keeps_its_packet_hash_across_attempts(
 
     assert first["attempt_id"] != second["attempt_id"]
     assert first["packet_hash"] == second["packet_hash"], (
-        "Executor нічого не змінив — QA не має перевіряти те саме заново"
+        "QA can reuse its assessment when the Executor changed nothing"
     )
 
 

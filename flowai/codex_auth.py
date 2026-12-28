@@ -1,22 +1,91 @@
 from __future__ import annotations
 
+import json
 import logging
 import math
+import os
 from dataclasses import dataclass, replace
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 from .codex_process import create_codex
 
 LOGGER = logging.getLogger(__name__)
-FALLBACK_MODELS = ("gpt-5.6-terra", "gpt-5.6-terra-max", "gpt-5.6-flex")
+# A fresh installation may not have a local Codex catalog yet.
+RECENT_MODELS = (
+    "gpt-6.3-astra",
+    "gpt-6.2-astra",
+    "gpt-6.2-sol",
+    "gpt-6.1-terra",
+    "gpt-6.1-sol",
+    "gpt-6-astra",
+    "gpt-6-sol",
+    "gpt-6-luna",
+)
+LEGACY_NODE_MODELS = ("gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna")
+FALLBACK_MODELS = ("gpt-5.6-terra", "gpt-5.6-terra-max", "gpt-5.6-flex", *RECENT_MODELS)
 
 
 class CodexAuthError(RuntimeError):
     pass
 
 
+@lru_cache(maxsize=1)
+def _read_model_catalog(
+    path: Path, _mtime_ns: int, _size: int
+) -> tuple[tuple[str, bool], ...]:
+    """Keep only model IDs and visibility flags in memory."""
+    payload = json.loads(path.read_bytes())
+    models = payload.get("models") if isinstance(payload, dict) else None
+    if not isinstance(models, list):
+        return ()
+    catalog: dict[str, bool] = {}
+    for item in models:
+        if not isinstance(item, dict):
+            continue
+        slug = item.get("slug")
+        if not isinstance(slug, str) or not (name := slug.strip()):
+            continue
+        if not name.isprintable() or any(c.isspace() for c in name):
+            continue
+        visible = item.get("visibility", "list") == "list" and not item.get("hidden")
+        catalog[name] = visible and catalog.get(name, True)
+    return tuple(catalog.items())
+
+
+def _local_catalog() -> dict[str, bool]:
+    try:
+        configured = os.environ.get("CODEX_HOME")
+        root = Path(configured).expanduser() if configured else Path.home() / ".codex"
+        if not root.is_absolute() or str(root).startswith(("\\\\", "//")):
+            return {}
+        path = root / "models_cache.json"
+        info = path.stat()
+        if 0 < info.st_size <= 8 * 1024 * 1024:
+            return dict(_read_model_catalog(path, info.st_mtime_ns, info.st_size))
+    except (OSError, ValueError, RuntimeError):
+        # Codex may be rewriting the catalog. Retry when the menu next opens.
+        pass
+    return {}
+
+
+def node_models() -> list[str]:
+    """List node and calibration models without starting the SDK on the UI thread."""
+    catalog = _local_catalog()
+    names = [name for name, visible in catalog.items() if visible]
+    if not names:
+        names = [name for name in RECENT_MODELS if catalog.get(name, True)]
+    names.extend(name for name in LEGACY_NODE_MODELS if name not in catalog)
+    return names
+
+
 def available_models() -> list[str]:
     """Return account models, falling back to the known composer set."""
+    catalog = _local_catalog()
+    cached = [name for name, visible in catalog.items() if visible]
+    if cached:
+        return cached
     try:
         import openai_codex
 
@@ -30,15 +99,20 @@ def available_models() -> list[str]:
                     getattr(item, "id", "")
                     or getattr(item, "model", "")
                     or getattr(item, "name", "")
-                )
+                ).strip()
                 for item in items
+                if not getattr(item, "hidden", False)
             ]
-            cleaned = list(dict.fromkeys(name for name in names if name))
+            cleaned = list(
+                dict.fromkeys(
+                    name for name in names if name and catalog.get(name, True)
+                )
+            )
             if cleaned:
                 return cleaned
     except Exception:
-        LOGGER.info("Не вдалося отримати список моделей", exc_info=True)
-    return list(FALLBACK_MODELS)
+        LOGGER.info("Could not retrieve the model list", exc_info=True)
+    return [name for name in FALLBACK_MODELS if catalog.get(name, True)]
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,9 +168,9 @@ def _json_payload(response: Any, *, description: str) -> dict[str, Any]:
     elif isinstance(response, dict):
         payload = response
     else:
-        raise CodexAuthError(f"Codex повернув невідомий формат {description}")
+        raise CodexAuthError(f"Codex returned an unexpected {description} format")
     if not isinstance(payload, dict):
-        raise CodexAuthError(f"Codex повернув невідомий формат {description}")
+        raise CodexAuthError(f"Codex returned an unexpected {description} format")
     return payload
 
 
@@ -116,7 +190,7 @@ def _optional_int(value: Any) -> int | None:
 def rate_limits_from_response(response: Any) -> tuple[CodexRateLimit, ...]:
     if response is None:
         return ()
-    payload = _json_payload(response, description="лімітів")
+    payload = _json_payload(response, description="rate limits")
     buckets = _value(payload, "rateLimitsByLimitId", "rate_limits_by_limit_id")
     if not isinstance(buckets, dict) or not buckets:
         single_bucket = _value(payload, "rateLimits", "rate_limits")
@@ -159,7 +233,7 @@ def rate_limits_from_response(response: Any) -> tuple[CodexRateLimit, ...]:
 def user_from_account_response(response: Any) -> CodexUser | None:
     if response is None:
         return None
-    payload = _json_payload(response, description="профілю")
+    payload = _json_payload(response, description="profile")
 
     account = payload.get("account")
     if not isinstance(account, dict):
@@ -184,7 +258,7 @@ def _rate_limits_response(codex: Any) -> Any:
     raw_request = getattr(client, "_request_raw", None)
     if not callable(raw_request):
         raise CodexAuthError(
-            "Встановлена версія Codex SDK не підтримує читання лімітів"
+            "The installed Codex SDK cannot read rate limits"
         )
     return raw_request("account/rateLimits/read")
 
@@ -207,7 +281,7 @@ def read_codex_user(*, refresh_token: bool = False) -> CodexUser | None:
     try:
         import openai_codex
     except ImportError as exc:
-        raise CodexAuthError("Не встановлено офіційний Codex SDK") from exc
+        raise CodexAuthError("The official Codex SDK is not installed") from exc
 
     try:
         with create_codex(codex_module=openai_codex) as codex:
@@ -220,7 +294,7 @@ def logout_codex_user() -> None:
     try:
         import openai_codex
     except ImportError as exc:
-        raise CodexAuthError("Не встановлено офіційний Codex SDK") from exc
+        raise CodexAuthError("The official Codex SDK is not installed") from exc
 
     try:
         with create_codex(codex_module=openai_codex) as codex:

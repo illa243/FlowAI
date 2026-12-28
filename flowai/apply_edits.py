@@ -10,7 +10,7 @@ from .skills import BACKUPS_DIR, SKILLS_ROOT, SkillEntry, backup_skill, scan_ski
 
 @dataclass(slots=True)
 class AppliedEdit:
-    """Результат однієї спроби застосувати правку."""
+    """Result of one attempt to apply an edit."""
 
     edit: ProposedEdit
     ok: bool
@@ -29,12 +29,12 @@ def _skill_for_path(path: Path, skills_root: Path) -> SkillEntry | None:
 
 
 def _replace_once(text: str, before: str, after: str) -> tuple[str, str]:
-    """Замінити рівно один випадок; повернути текст і повідомлення."""
+    """Replace exactly one occurrence and return the text and a message."""
     count = text.count(before)
     if count == 0:
-        return text, "Фрагмент «було» не знайдено — файл змінився після аналізу"
+        return text, "The original text was not found. The file changed after analysis."
     if count > 1:
-        return text, f"Фрагмент «було» трапляється {count} разів — неоднозначно"
+        return text, f"The original text occurs {count} times. The match is ambiguous."
     return text.replace(before, after, 1), ""
 
 
@@ -43,11 +43,11 @@ def _apply_skill_edit(
 ) -> AppliedEdit:
     path = Path(edit.path)
     if not path.is_absolute() or not path.is_file():
-        return AppliedEdit(edit, False, f"Файл не знайдено: {edit.path}")
+        return AppliedEdit(edit, False, f"File not found: {edit.path}")
     entry = _skill_for_path(path, skills_root)
     if entry is None:
         return AppliedEdit(
-            edit, False, "Файл лежить поза каталогом скілів — правку відхилено"
+            edit, False, "The file is outside the skills directory. Edit rejected."
         )
     resolved = path.resolve()
     skill_root = entry.path.resolve()
@@ -60,11 +60,11 @@ def _apply_skill_edit(
         return AppliedEdit(
             edit,
             False,
-            "Правити можна лише SKILL.md і references/*.md",
+            "Only SKILL.md and files under references/ can be edited.*.md",
         )
     if not entry.editable:
         return AppliedEdit(
-            edit, False, f"Скіл «{entry.name}» встановив Codex — його не правимо"
+            edit, False, f"Codex manages the skill “{entry.name}”. Editing is disabled."
         )
     try:
         text = path.read_text(encoding="utf-8-sig")
@@ -78,7 +78,7 @@ def _apply_skill_edit(
         path.write_text(updated, encoding="utf-8")
     except OSError as exc:
         return AppliedEdit(edit, False, str(exc))
-    return AppliedEdit(edit, True, f"Оновлено {path.name}")
+    return AppliedEdit(edit, True, f"Updated {path.name}")
 
 
 def _apply_task_edit(edit: ProposedEdit, workflow: Workflow) -> AppliedEdit:
@@ -97,14 +97,14 @@ def _apply_task_edit(edit: ProposedEdit, workflow: Workflow) -> AppliedEdit:
                     return AppliedEdit(edit, False, message)
             task["prompt"] = updated
             node.config["tasks"] = tasks
-            return AppliedEdit(edit, True, "Промпт завдання оновлено")
-    return AppliedEdit(edit, False, f"Завдання {edit.task_id} не знайдено")
+            return AppliedEdit(edit, True, "Task prompt updated")
+    return AppliedEdit(edit, False, f"Task {edit.task_id} not found")
 
 
 def _apply_node_edit(edit: ProposedEdit, workflow: Workflow) -> AppliedEdit:
     node = workflow.find(edit.node_id)
     if node is None:
-        return AppliedEdit(edit, False, f"Блок {edit.node_id} не знайдено")
+        return AppliedEdit(edit, False, f"Node {edit.node_id} not found")
     key = "prompt" if edit.target == "node_prompt" else "instructions"
     updated, message = _replace_once(
         str(node.config.get(key, "")), edit.before, edit.after
@@ -115,7 +115,7 @@ def _apply_node_edit(edit: ProposedEdit, workflow: Workflow) -> AppliedEdit:
         else:
             return AppliedEdit(edit, False, message)
     node.config[key] = updated
-    return AppliedEdit(edit, True, f"Оновлено «{node.title}»")
+    return AppliedEdit(edit, True, f"Updated “{node.title}”")
 
 
 def apply_edits(
@@ -125,7 +125,7 @@ def apply_edits(
     skills_root: Path = SKILLS_ROOT,
     backups_root: Path = BACKUPS_DIR,
 ) -> list[AppliedEdit]:
-    """Записати відмічені правки окремо, не блокуючи решту при помилці."""
+    """Apply selected edits independently so one failure does not block the rest."""
     applied: list[AppliedEdit] = []
     for edit in report.accepted_edits():
         if edit.target == "skill_file":
@@ -144,7 +144,7 @@ def pin_skills(
     *,
     skills_root: Path = SKILLS_ROOT,
 ) -> list[str]:
-    """Закріпити відомі скіли за нодою без дублікатів."""
+    """Pin known skills to the node without duplicates."""
     node = workflow.find(node_id)
     if node is None:
         return []

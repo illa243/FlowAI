@@ -58,6 +58,6 @@ def test_every_agent_receives_project_local_output_rule(tmp_path: Path) -> None:
     instructions = WorkflowRunner._compose_agent_instructions(node, tmp_path)
 
     assert str(tmp_path) in instructions
-    assert "Усі нові файли" in instructions
-    assert "лише всередині цієї теки" in instructions
-    assert "використовуй tools" in instructions
+    assert "Create all new files" in instructions
+    assert "inside this directory" in instructions
+    assert "under tools" in instructions

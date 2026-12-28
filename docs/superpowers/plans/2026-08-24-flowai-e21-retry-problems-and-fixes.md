@@ -1,284 +1,284 @@
-# FlowAI: проблеми циклу E21 та виконані виправлення
+# FlowAI E21 retry issues and fixes
 
-Дата: 2026-08-24  
-Flow-проєкт: `!_projects/ai-flow-20260821-162833`  
-Запуск: `runs/20260824-120257-048090`  
-Активне завдання: КРОК 03/26, позиція 01, елемент E21
+August 24, 2026
+Flow project `!_projects/ai-flow-20260821-162833`
+Run `runs/20260824-120257-048090`
+Active task was STEP 03/26, position 01, element E21
 
-## Мета документа
+## Purpose
 
-Цей файл фіксує проблеми, які виникли під час вирізання E21, причини повторних відхилень, уже виконані виправлення та зміни, які ще потрібно внести в FlowAI. Документ відокремлює технічний успіх ноди від фактичного прийняття результату QA.
+This record covers E21 extraction failures, repeated rejections, completed fixes and remaining changes to FlowAI. A node can finish successfully while QA still rejects its output.
 
-## Рішення користувача щодо тривалості
+## User decision on run duration
 
-Не вводити автоматичний 30-хвилинний або інший жорсткий часовий ліміт для Executor, Optimizer чи QA.
+Avoid imposing a 30-minute or other fixed time limit on Executor, Optimizer or QA.
 
-Довгу роботу потрібно виправляти не примусовим завершенням за таймером, а такими засобами:
+Reduce unnecessary work by changing how retries operate.
 
-- не повторювати вже успішні перевірки;
-- не створювати багато однотипних кандидатів без нового доказу;
-- використовувати вже вдалий проміжний кандидат у правильному фінальному композитингу;
-- показувати користувачу поточну операцію, корисний прогрес і останній створений файл;
-- при реальній відсутності прогресу переходити в `Pause · Attention`, а не автоматично робити `Stop`;
-- `Stop` залишати доступним завжди.
+- Skip checks that already passed.
+- Require new evidence before creating similar candidates.
+- Reuse a good intermediate candidate in the final composite.
+- Show the current operation, meaningful progress and the latest generated file.
+- When progress genuinely stops, use `Pause · Attention` and leave `Stop` to the user.
+- Keep `Stop` available at all times.
 
-`timeout_seconds` не повинен бути основним механізмом розв'язання цієї проблеми.
+Treat `timeout_seconds` as a secondary control for this problem.
 
-## Хронологія відхилень КРОКУ 03
+## Chronology of STEP 03 rejections
 
-### 1. Extraction не почався через застарілий стан КРОКУ 02
+### 1. Stale STEP 02 state prevented extraction
 
-**Симптом**
+**Symptom**
 
-Executor побачив у `progress.json` застарілі поля КРОКУ 02 і зупинився, хоча Tasks Manager уже активував КРОК 03. Артефакти `position_01_E21` не були створені, тому QA повернув оцінку 0.
+Executor stopped because `progress.json` still showed STEP 02 after Tasks Manager had activated STEP 03. No `position_01_E21` artifacts were created, so QA returned a score of 0.
 
-**Причина**
+**Cause**
 
-Перехід між Tasks і наступною нодою спирався на застарілий файловий checkpoint, а не на довірений факт завершення попереднього завдання.
+The transition from Tasks to the next node relied on a stale file checkpoint despite verified completion of the previous task.
 
-**Як виправили**
+**Fixes applied**
 
-- додано trusted task-transition receipts;
-- новий активний task став авторитетнішим за stale поля попереднього кроку;
-- додано відновлення переходу з checkpoint;
-- динамічні інструкції агента тепер містять підтверджений перехід між завданнями;
-- робочий checkpoint мігровано з receipts для КРОКІВ 01 і 02.
+- Added trusted task transition receipts.
+- Gave the new active task precedence over stale fields from the previous step.
+- Added recovery of the transition from a checkpoint.
+- Included the confirmed task transition in dynamic agent instructions.
+- Migrated the working checkpoint with receipts for STEPS 01 and 02.
 
-**Статус:** виправлено в коді FlowAI та покрито тестами.
+**Status.** Fixed in FlowAI and covered by tests.
 
-### 2. Результат був візуально прийнятним, але provenance був нецілісним
+### 2. The output looked acceptable but its provenance was inconsistent
 
-**Симптом**
+**Symptom**
 
-QA підтвердив cutout, тінь, alpha, overlay та `after_map`, але відхилив крок через невідповідність SHA-256 `review_board.png`. `finalize_qa.py` перезаписав board після запуску canonical driver. Службові скрипти також були помилково розміщені в `artifacts`.
+QA accepted the cutout, shadow, alpha, overlay and `after_map` but rejected the step because the SHA-256 of `review_board.png` differed. `finalize_qa.py` overwrote the board after the canonical driver ran. Helper scripts were also misplaced in `artifacts`.
 
-**Причина**
+**Cause**
 
-Фінальний board мав двох авторів: canonical `cut_step.py` і додатковий `finalize_qa.py`. Checkpoint зберіг hash першої версії, а QA відкрив уже другу.
+Two scripts wrote the final board, the canonical `cut_step.py` and an additional `finalize_qa.py`. The checkpoint recorded the hash of the first version and QA opened the second.
 
-**Як виправили**
+**Fixes applied**
 
-- фінальний `review_board.png` залишено у власності canonical `cut_step.py`;
-- синхронізовано SHA-256 у `step_result`, driver snapshot, `progress.json`, `checkpoint.json` і QA manifest;
-- службові скрипти перенесено в теку `tools`;
-- masks, cutout і `after_map` під час цього виправлення мали залишатися незмінними.
+- Made the canonical `cut_step.py` the sole writer of the final `review_board.png`.
+- Synchronized SHA-256 values in `step_result`, the driver snapshot, `progress.json`, `checkpoint.json` and the QA manifest.
+- Moved helper scripts into `tools`.
+- Required the masks, cutout and `after_map` to remain unchanged during this fix.
 
-**Статус:** виправлено.
+**Status.** Fixed.
 
-### 3. Локальний QA помилково оголошував дефектну карту готовою
+### 3. Local QA incorrectly approved a defective map
 
-**Симптом**
+**Symptom**
 
-Executor повертав `Result TRUE`, хоча у відновленій бруківці залишалася помітна текстурна латочка.
+Executor returned `Result TRUE` even though a visible texture patch remained in the restored paving.
 
-**Причина**
+**Cause**
 
-У `tools/finalize_qa.py` і `tools/sync_e21_retry.py` були жорстко записані позитивні результати:
+`tools/finalize_qa.py` and `tools/sync_e21_retry.py` hard-coded successful results.
 
-- `overall.pass = true` задавався без агрегації реальних gates;
-- `manual_100_percent_review = true` записувався скриптом без фактичного візуального огляду;
-- continuity бруківки позначалася як `pass` наперед;
-- використовувалися різні довільні пороги `texture_ratio`: спочатку `1.55`, потім `1.30`.
+- They set `overall.pass = true` without aggregating the actual checks.
+- A script recorded `manual_100_percent_review = true` without any visual inspection.
+- The scripts marked paving continuity as `pass` in advance.
+- The `texture_ratio` threshold changed arbitrarily from `1.55` to `1.30`.
 
-Canonical `cut_step.py` лише вимірює `texture_ratio`; цей показник не доводить, що розмір каменів, орієнтація та шви візуально безперервні.
+The canonical `cut_step.py` measures `texture_ratio`. That measurement cannot establish visual continuity of stone size, orientation or joints.
 
-**Що вже зробили**
+**Completed work**
 
-- визначили конкретну суперечність між локальним `PASS` і вердиктом Task Reviewer;
-- підтвердили, що `texture_ratio` зменшився з `1.448` до `1.265`, але видимий дефект залишився;
-- перестали вважати зниження одного числового показника достатнім доказом готовності.
+- Identified the discrepancy between the local `PASS` and the Task Reviewer verdict.
+- Confirmed that `texture_ratio` dropped from `1.448` to `1.265` while the visible defect persisted.
+- Stopped treating an improvement in a single measurement as proof of readiness.
 
-**Що ще потрібно змінити**
+**Remaining work**
 
-- обчислювати `overall.pass` як результат усіх фактичних gates;
-- не дозволяти скриптам самостійно записувати результат ручного візуального огляду;
-- вважати `texture_ratio` допоміжною метрикою, а не остаточним критерієм;
-- не передавати результат до QA як готовий, доки фінальний `after_map` не пройшов реальний 100% visual check.
+- Compute `overall.pass` from all actual checks.
+- Prevent scripts from entering the result of a manual visual review.
+- Use `texture_ratio` as supporting evidence only.
+- Require a visual check of the final `after_map` at 100% zoom before submitting it to QA as ready.
 
-**Статус:** причина знайдена; системне виправлення ще потрібно реалізувати.
+**Status.** Cause identified. The general fix remains open.
 
-### 4. Вдалий AI-кандидат був неправильно перенесений у фінальну карту
+### 4. Compositing damaged a good AI candidate
 
-**Симптом**
+**Symptom**
 
-Проміжний файл `qa/cleanplate_retry_candidate_detail.png` виглядав правильно: бруківка мала прийнятний масштаб і малюнок. Після реєстрації у фінальному `after_map.png` з'явилася овальна латочка у формі двох вазонів.
+The intermediate `qa/cleanplate_retry_candidate_detail.png` showed paving at an acceptable scale and pattern. After registration, the final `after_map.png` showed an oval patch shaped like the two planters.
 
-**Перевірений факт**
+**Verified observation**
 
-Скриншот користувача побайтово збігся з `cleanplate_retry_candidate_detail.png`. Отже, користувач бачив справді вдалий проміжний кандидат, а не фінальний файл, який оцінював QA.
+The user's screenshot matched `cleanplate_retry_candidate_detail.png` byte for byte. It showed the successful intermediate candidate. QA evaluated a different, final file.
 
-**Чому кандидат не можна було просто скопіювати цілком**
+**Why copying the whole candidate was unsafe**
 
-- AI-кандидат змінював пікселі поза дозволеною областю;
-- derived shadow відрізнявся від прийнятого shadow raster на 11 527 пікселях;
-- фінальна карта зобов'язана бути побайтово незмінною поза `union_repair_mask`.
+- The AI candidate changed pixels outside the allowed region.
+- The derived shadow differed from the accepted shadow raster by 11,527 pixels.
+- The final map must remain byte-identical outside `union_repair_mask`.
 
-**Помилка фінального композитингу**
+**Compositing error**
 
-Замість використання правильної текстури на всій зв'язній repair-ділянці алгоритм:
+The algorithm limited the new texture to a small part of the connected repair region.
 
-- взяв попередній відхилений `ai_clean_plate_registered_pre_texture_retry.png` як базу;
-- дозволив новій текстурі діяти лише всередині `target_visible_mask`, тобто точного силуету вазонів;
-- зробив перехід приблизно на 9 пікселях;
-- зберіг старий дефектний clean plate навколо силуету;
-- не забезпечив продовження кам'яних швів через межу маски.
+- It used the previously rejected `ai_clean_plate_registered_pre_texture_retry.png` as its base.
+- It confined the new texture to `target_visible_mask`, the exact silhouette of the planters.
+- It blended the edges over roughly 9 pixels.
+- It retained the defective clean plate around the silhouette.
+- It failed to continue the stone joints across the mask boundary.
 
-Через це нова текстура стала видимим «штампом» у формі видалених вазонів.
+The new texture left a visible imprint of the removed planters.
 
-**Як потрібно виправляти**
+**Corrective procedure**
 
-- починати повторне відновлення від immutable source, а не від попереднього відхиленого clean plate;
-- використовувати вдалий AI-кандидат як texture source;
-- переносити його на всю зв'язну ділянку бруківки всередині дозволеної repair mask;
-- узгоджувати кам'яні шви з неушкодженим кільцем навколо repair area;
-- відновлювати точні source-пікселі поза mask;
-- зберігати unrelated shadows окремим шаром, а не шляхом заморожування старої дефектної текстури;
-- перевіряти вже фінальний `after_map`, а не ізольований candidate preview.
+- Restart from the immutable source, discarding the rejected clean plate as a base.
+- Use the good AI candidate as the texture source.
+- Transfer it over the entire connected area of paving inside the allowed repair mask.
+- Match stone joints to the undamaged ring around the repair area.
+- Restore exact source pixels outside the mask.
+- Keep unrelated shadows on a separate layer so the old defective texture can be removed.
+- Inspect the final `after_map` after compositing.
 
-**Статус:** причина знайдена; було виконано нову спробу локального ремонту, її фінальний QA ще потрібно підтвердити.
+**Status.** Cause identified. A new local repair was attempted and still needs final QA confirmation.
 
-### 5. Фінальний кандидат вибирався без реального порівняння
+### 5. Final selection skipped actual comparison
 
-**Симптом**
+**Symptom**
 
-Було створено кілька AI, Poisson і frequency-кандидатів, але фінальний selector завжди копіював наперед визначений `ai_clean_plate_visible_core_candidate.png`.
+The run produced multiple AI, Poisson and frequency-based candidates, but the selector always copied the predetermined `ai_clean_plate_visible_core_candidate.png`.
 
-**Причина**
+**Cause**
 
-`tools/select_e21_final_cleanplate.py` містив фіксований `SELECTED`. Інші варіанти отримували текстові причини відхилення без спільного вимірюваного і візуального порівняння.
+`tools/select_e21_final_cleanplate.py` contained a fixed `SELECTED` value. The other candidates received written rejection reasons without a consistent visual and quantitative comparison.
 
-**Як потрібно виправити**
+**Required changes**
 
-- не створювати нові варіанти, якщо вже існує візуально правильне джерело текстури;
-- порівнювати кандидати на однаковому фінальному `after_map` crop;
-- обирати лише після перевірки масштабу каменів, орієнтації, seam continuity, освітлення та unrelated shadows;
-- зберігати у metadata реальні докази вибору, а не наперед записане `selected_for_final=true`.
+- Reuse an existing visually correct texture source before generating alternatives.
+- Compare candidates using identical crops of the final `after_map`.
+- Check stone scale, orientation, joint continuity, lighting and unrelated shadows before selecting a candidate.
+- Record the actual evidence for selection in metadata. Avoid presetting `selected_for_final=true`.
 
-**Статус:** причина знайдена; потребує системного виправлення.
+**Status.** Cause identified. A general fix is needed.
 
-### 6. QA давав різні візуальні висновки для незміненого артефакту
+### 6. QA reached different visual conclusions on the same artifact
 
-**Симптом**
+**Symptom**
 
-Один прохід QA назвав `after_map` візуально коректним, а наступний відхилив той самий незмінений файл через texture mismatch.
+One QA pass approved the appearance of `after_map`. The next rejected the unchanged file for a texture mismatch.
 
-**Причина**
+**Cause**
 
-- QA працює з `memory="fresh"`;
-- між проходами немає замороженого acceptance record із hashes, уже прийнятими областями та остаточним переліком gates;
-- score є суб'єктивною оцінкою моделі, тому `82 → 84 → 82` не є стабільною метрикою прогресу.
+- QA runs with `memory="fresh"`.
+- No fixed acceptance record carries hashes, approved regions and a final list of checks across reviews.
+- The score is subjective. A sequence such as `82 → 84 → 82` cannot reliably measure progress.
 
-**Як потрібно виправити**
+**Required changes**
 
-- передавати кожному retry незмінний acceptance contract;
-- додавати hashes артефактів і перелік областей, які вже пройшли;
-- якщо hash не змінився, QA не повинен змінювати висновок про вже перевірений gate без нового конкретного доказу;
-- повертати всі видимі must-fix одного активного артефакту за один прохід, а не відкривати їх послідовно.
+- Pass the same acceptance criteria to every retry.
+- Include artifact hashes and a list of approved regions.
+- When the hash is unchanged, require new specific evidence before reversing a completed check.
+- Report all visible issues that must be fixed on the active artifact in a single pass.
 
-**Статус:** причина знайдена; потребує системного виправлення.
+**Status.** Cause identified. A general fix is needed.
 
-### 7. Вікно результатів не відрізняло фінальні файли від проміжних
+### 7. The Results dialog mixed final and intermediate files
 
-**Симптом**
+**Symptom**
 
-Користувач побачив правильний `cleanplate_retry_candidate_detail.png` у вікні результатів і логічно вважав, що саме цю картинку QA відхилив.
+The user saw the correct `cleanplate_retry_candidate_detail.png` in Results and reasonably assumed QA had rejected that image.
 
-**Причина**
+**Cause**
 
-Result dialog показував усі `_generated_files` одним списком/галереєю без ролі файлу. Діагностичний preview виглядав як фінальний результат.
+The dialog showed all `_generated_files` in a single list or gallery without labeling their roles. A diagnostic preview looked like the final result.
 
-**Як потрібно виправити**
+**Required changes**
 
-Розділити файли у вікні результатів на категорії:
+Group files in Results by purpose.
 
-1. **Фінальний кандидат для оцінки:** `candidate_path`, `after_map.png`, `cutout_ai.png`, `review_board.png`.
-2. **QA-докази:** overlay, black/white/checker/paving, local crops.
-3. **Проміжні та відхилені кандидати:** чітко позначити `не фінальний` і не показувати першими.
+1. **Final candidates for review** include `candidate_path`, `after_map.png`, `cutout_ai.png` and `review_board.png`.
+2. **QA evidence** includes overlays, black, white, checkerboard and paving views, and local crops.
+3. **Intermediate and rejected candidates** should appear later with a clear `Intermediate` label.
 
-За замовчуванням Result має відкривати саме файл, який фактично оцінював QA.
+By default, Results should open the exact file that QA evaluated.
 
-**Статус:** проблема підтверджена; UI-виправлення ще потрібно реалізувати.
+**Status.** Problem confirmed. The UI fix remains open.
 
-### 8. Optimizer працював над простою локальною правкою понад 39 хвилин
+### 8. Optimizer spent more than 39 minutes on a small local fix
 
-**Симптом**
+**Symptom**
 
-Користувач бачив довгу роботу ноди. Фактично в цей час працював `Optimizer`, а не `Executor`.
+The user saw a long-running node. The active node was `Optimizer`. `Executor` was waiting.
 
-**Що Optimizer зробив за цей час**
+**Work performed by Optimizer**
 
-- виконав два AI image-generation запити;
-- створив 24 локальні варіанти clean plate;
-- написав п'ять одноразових helper scripts;
-- перебрав feather, scale, contrast і frequency-параметри;
-- повторно запустив canonical driver, валідатори та рендер QA.
+- Sent two AI image generation requests.
+- Created 24 local clean plate variants.
+- Wrote five one-off helper scripts.
+- Tried combinations of feathering, scale, contrast and frequency settings.
+- Reran the canonical driver, validators and QA rendering.
 
-**Причина**
+**Cause**
 
-Optimizer перетворив локальне виправлення на brute-force exploration. Не було правила повторно використовувати вже вдалий проміжний кандидат і завершувати роботу після першого повного проходження узгодженого visual gate.
+Optimizer treated a local repair as an exhaustive search. There was no rule to reuse an existing good candidate or finish when the first candidate passed all agreed visual checks.
 
-**Як потрібно виправити без часового ліміту**
+**Reduce unnecessary work without a time limit**
 
-- спочатку повторно використовувати найкращий уже створений кандидат;
-- створювати новий варіант лише у відповідь на конкретний вимірюваний дефект;
-- не писати новий helper script, якщо canonical driver або чинний project tool уже виконує операцію;
-- після кожного кандидата одразу перевіряти фінальний `after_map`, а не накопичувати багато варіантів;
-- завершувати exploration, щойно один кандидат проходить повний acceptance contract;
-- у UI показувати назву активної ноди, поточну операцію, кількість перевірених кандидатів і останній створений файл.
+- Try the best existing candidate first.
+- Create another variant only to address a specific measurable defect.
+- Reuse the canonical driver or a project tool when it already handles the operation.
+- Inspect the final `after_map` after each candidate to avoid stockpiling alternatives.
+- Stop exploring as soon as one candidate meets all acceptance criteria.
+- Show the active node, current operation, number of candidates checked and latest generated file in the UI.
 
-**Статус:** причина знайдена; жорсткий часовий ліміт не застосовувати.
+**Status.** Cause identified. Keep the run free of a fixed time limit.
 
-### 9. `success` Optimizer не гарантував передачу роботи далі
+### 9. Optimizer `success` did not guarantee a handoff
 
-**Симптом**
+**Symptom**
 
-У UI Optimizer показав `success`, але checkpoint залишався у `request.type="calibration"`, а queue усе ще вказував на Optimizer. Нові артефакти були записані, проте повторний Executor/QA ще не був зафіксований у циклі.
+The UI displayed `success` for Optimizer. The checkpoint still showed `request.type="calibration"` and the queue still pointed to Optimizer. New artifacts existed on disk, but the cycle had no record of another Executor or QA pass.
 
-**Причина**
+**Cause**
 
-Статус успішного SDK-виклику, запис артефактів і engine transition є трьома різними подіями. UI показав першу подію як завершення всієї операції.
+Completing an SDK call, writing artifacts and advancing the engine are separate events. The UI treated the first event as completion of the whole operation.
 
-**Як потрібно виправити**
+**Required changes**
 
-- після `success` атомарно записувати результат Optimizer у checkpoint;
-- створювати transition receipt `Optimizer → retry current task`;
-- лише після успішного запису змінювати queue на Executor;
-- показувати окремі стани `Optimizer завершив аналіз`, `правки застосовано`, `передано Executor`;
-- при неможливості переходу ставити `Pause · Attention` із конкретною причиною.
+- After `success`, write the Optimizer result to the checkpoint atomically.
+- Create a `Optimizer → retry current task` transition receipt.
+- Move the queue to Executor only after a successful write.
+- Show separate states for `Optimizer analysis complete`, `Changes applied` and `Sent to Executor`.
+- If the transition fails, enter `Pause · Attention` and explain why.
 
-**Статус:** потребує перевірки після завершення поточного запуску та, за потреби, виправлення engine transition.
+**Status.** Check after the current run finishes and fix the engine transition if needed.
 
-## Правильний цикл повторного виправлення E21
+## Correct E21 retry sequence
 
-1. Прочитати попередній QA verdict і зафіксувати один конкретний дефект.
-2. Перевірити hashes усіх уже прийнятих артефактів і заборонити їх зміну.
-3. Почати clean-plate correction від immutable source.
-4. Повторно використати вдалий AI-кандидат як texture source.
-5. Зареєструвати його у source coordinates.
-6. Побудувати seam-aware repair на всій зв'язній дозволеній області.
-7. Повернути точні source-пікселі поза `union_repair_mask`.
-8. Зберегти unrelated shadows окремим шаром.
-9. Запустити canonical `cut_step.py` один раз.
-10. Перевірити валідатори та фінальний `after_map` на 100% масштабі.
-11. Обчислити `overall.pass` із реальних gates; не підставляти ручний PASS.
-12. Оновити board, hashes і checkpoint атомарно.
-13. Передати той самий фінальний файл у QA та Result.
+1. Read the previous QA verdict and isolate one specific defect.
+2. Verify the hashes of approved artifacts and protect them from changes.
+3. Start clean plate correction from the immutable source.
+4. Reuse the successful AI candidate as the texture source.
+5. Register it in source coordinates.
+6. Repair the entire connected permitted region while matching the seams.
+7. Restore exact source pixels outside `union_repair_mask`.
+8. Preserve unrelated shadows on a separate layer.
+9. Run the canonical `cut_step.py` once.
+10. Check the validators and inspect the final `after_map` at 100% zoom.
+11. Derive `overall.pass` from real checks. Leave manual approval to the reviewer.
+12. Update the board, hashes and checkpoint atomically.
+13. Pass the same final file to QA and Result.
 
-## Критерії завершення системного виправлення
+## Completion criteria for the general fix
 
-- Executor не може повернути `Result TRUE`, якщо будь-який component gate має `pass=false`.
-- Скрипт не може самостійно оголосити `manual visual review=pass`.
-- Вдалий candidate preview не губиться під час реєстрації та композитингу.
-- Фінальний `after_map` не має target-shaped patch, seam або іншого texture mismatch.
-- QA оцінює саме той файл, який показаний користувачу як фінальний.
-- Проміжні кандидати явно позначені як нефінальні.
-- Незмінний файл не отримує протилежний verdict без нового доказу.
-- Optimizer не повторює вже виконані перевірки й не створює варіанти без конкретної причини.
-- Після `Optimizer success` retry гарантовано передається Executor через transition receipt.
-- `Pause · Attention` використовується для реального блокера; `Stop` доступний завжди.
-- Жорсткий 30-хвилинний ліміт не вводиться.
+- Executor cannot return `Result TRUE` while any component has `pass=false`.
+- Scripts cannot set `manual visual review=pass` on their own.
+- A successful preview survives registration and compositing.
+- The final `after_map` has no target-shaped patch, visible seam or other texture mismatch.
+- QA evaluates the file shown to the user as final.
+- Intermediate candidates carry clear labels.
+- Reversing a verdict for an unchanged file requires new evidence.
+- Optimizer skips completed checks and requires a specific reason for each new variant.
+- After `Optimizer success`, a transition receipt guarantees that Executor receives the retry.
+- Reserve `Pause · Attention` for genuine blockers. Keep `Stop` available at all times.
+- Avoid a fixed 30-minute timeout.
 
-## Ключові файли для перевірки
+## Key files to inspect
 
 - `!_projects/ai-flow-20260821-162833/artifacts/sequential_extraction_all/position_01_E21/after_map.png`
 - `!_projects/ai-flow-20260821-162833/artifacts/sequential_extraction_all/position_01_E21/review_board.png`
@@ -291,4 +291,3 @@ Optimizer перетворив локальне виправлення на brut
 - `!_projects/ai-flow-20260821-162833/tools/build_e21_cleanplate_visible_core.py`
 - `!_projects/ai-flow-20260821-162833/tools/select_e21_final_cleanplate.py`
 - `runs/20260824-120257-048090/flowai-checkpoint.json`
-

@@ -18,32 +18,32 @@ def build_server() -> FastMCP:
 
     @server.tool()
     def list_node_kinds() -> list[dict[str, Any]]:
-        """Усі типи блоків FlowAI з портами, полями конфігу та призначенням."""
+        """List all FlowAI node types with their ports, configuration fields and purpose."""
         return node_kinds()
 
     @server.tool()
     def describe_node_kind(kind: str) -> dict[str, Any]:
-        """Детальний опис одного типу блока FlowAI."""
+        """Describe a single FlowAI node type in detail."""
         return describe_kind(kind)
 
     @server.tool()
     def create_flow(name: str, workspace: str = "") -> str:
-        """Створити порожню чернетку Flow і повернути її draft_id."""
+        """Create an empty Flow draft and return its draft_id."""
         return store.create(name, workspace)
 
     @server.tool()
     def load_flow(path: str) -> str:
-        """Завантажити конкретний готовий Flow у чернетку для редагування."""
+        """Load a specific existing Flow into a draft for editing."""
         return store.load(path)
 
     @server.tool()
     def read_draft(draft_id: str) -> dict[str, Any]:
-        """Прочитати поточний стан чернетки разом з ID, координатами й ребрами."""
+        """Read the current draft, including IDs, coordinates and edges."""
         return store.snapshot(draft_id)
 
     @server.tool()
     def set_flow_config(draft_id: str, values: dict[str, Any]) -> dict[str, Any]:
-        """Змінити назву, робочу папку або інші відомі властивості Flow."""
+        """Update the Flow name, workspace or other recognized properties."""
         store.set_flow_config(draft_id, values)
         workflow = store.get(draft_id)
         return {
@@ -55,20 +55,20 @@ def build_server() -> FastMCP:
 
     @server.tool()
     def add_node(draft_id: str, kind: str, title: str = "") -> str:
-        """Додати блок до чернетки й повернути його node_id."""
+        """Add a node to the draft and return its node_id."""
         return store.add_node(draft_id, kind, title)
 
     @server.tool()
     def set_node_config(
         draft_id: str, node_id: str, values: dict[str, Any]
     ) -> dict[str, Any]:
-        """Оновити лише відомі поля конфігурації блока."""
+        """Update only recognized node configuration fields."""
         store.set_config(draft_id, node_id, values)
         return store.get(draft_id).node(node_id).config
 
     @server.tool()
     def set_node_title(draft_id: str, node_id: str, title: str) -> str:
-        """Перейменувати один блок, не змінюючи його ID та конфігурацію."""
+        """Rename a node without changing its ID or configuration."""
         store.set_node_title(draft_id, node_id, title)
         return store.get(draft_id).node(node_id).title
 
@@ -76,14 +76,14 @@ def build_server() -> FastMCP:
     def set_node_position(
         draft_id: str, node_id: str, x: float, y: float
     ) -> dict[str, float]:
-        """Перемістити блок для читабельного маршруту без перетинів ліній."""
+        """Move a node to keep the route readable and avoid crossing lines."""
         store.set_node_position(draft_id, node_id, x, y)
         node = store.get(draft_id).node(node_id)
         return {"x": node.x, "y": node.y}
 
     @server.tool()
     def set_tasks(draft_id: str, node_id: str, prompts: list[str]) -> list[str]:
-        """Задати послідовні промпти блока Tasks Manager."""
+        """Set sequential prompts for a Tasks Manager node."""
         store.set_tasks(draft_id, node_id, prompts)
         return [str(task) for task in prompts]
 
@@ -95,26 +95,26 @@ def build_server() -> FastMCP:
         source_port: str = "out",
         target_variable: str = "input",
     ) -> str:
-        """З'єднати вихід source із входом target у чернетці Flow."""
+        """Connect a source output to a target input in the draft."""
         return store.connect(
             draft_id, source, target, source_port, target_variable
         )
 
     @server.tool()
     def remove_node(draft_id: str, node_id: str) -> None:
-        """Видалити блок і всі його вхідні та вихідні зв'язки."""
+        """Delete a node and all its incoming and outgoing edges."""
         store.remove_node(draft_id, node_id)
 
     @server.tool()
     def remove_edge(draft_id: str, edge_id: str) -> None:
-        """Видалити один зв'язок за його ID."""
+        """Delete an edge by ID."""
         store.remove_edge(draft_id, edge_id)
 
     @server.tool()
     def set_edge_config(
         draft_id: str, edge_id: str, values: dict[str, Any]
     ) -> dict[str, Any]:
-        """Змінити мапінг, умову, підпис або порт наявного зв'язку."""
+        """Update an existing edge's mapping, condition, label or port."""
         store.set_edge_config(draft_id, edge_id, values)
         return next(
             edge
@@ -126,7 +126,7 @@ def build_server() -> FastMCP:
     def set_edge_control_points(
         draft_id: str, edge_id: str, points: list[dict[str, float]]
     ) -> list[dict[str, float]]:
-        """Прокласти маршрут лінії через точки, щоб уникнути перетинів."""
+        """Route an edge through control points to avoid crossings."""
         store.set_edge_control_points(draft_id, edge_id, points)
         return next(
             edge["control_points"]
@@ -136,7 +136,7 @@ def build_server() -> FastMCP:
 
     @server.tool()
     def auto_layout(draft_id: str) -> dict[str, dict[str, float]]:
-        """Автоматично розкласти блоки чернетки по колонках і рядках."""
+        """Arrange draft nodes automatically in columns and rows."""
         store.auto_layout(draft_id)
         return {
             node.id: {"x": node.x, "y": node.y}
@@ -145,19 +145,19 @@ def build_server() -> FastMCP:
 
     @server.tool()
     def validate_flow(draft_id: str) -> list[str]:
-        """Перевірити чернетку тією самою валідацією, що й FlowAI."""
+        """Validate the draft using the same rules as FlowAI."""
         return store.validate(draft_id)
 
     @server.tool()
     def save_flow(draft_id: str, path: str) -> str:
-        """Перевірити й зберегти чернетку як файл .flowai.json."""
+        """Validate and save the draft as a .flowai.json file."""
         target = store.save(draft_id, path)
         store.drop(draft_id)
         return target
 
     @server.tool()
     def list_flows(directory: str) -> list[dict[str, str]]:
-        """Готові Flow у папці — як еталони стилю та структури."""
+        """List saved Flows in a folder as examples of style and structure."""
         root = Path(directory).expanduser()
         found: list[dict[str, str]] = []
         for path in sorted(root.rglob("*.flowai.json")):
@@ -178,17 +178,17 @@ def build_server() -> FastMCP:
 
     @server.tool()
     def read_flow(path: str) -> dict[str, Any]:
-        """Прочитати готовий Flow як структурований словник."""
+        """Read a saved Flow as a structured dictionary."""
         return store.read(path)
 
     @server.tool()
     def list_guides() -> list[dict[str, str]]:
-        """Перелічити md-довідники, доступні агенту-складачу Flow."""
+        """List Markdown guides available to the Flow authoring agent."""
         return available_guides()
 
     @server.tool()
     def read_guide(name: str, section: str = "") -> str:
-        """Прочитати довідник повністю або лише вказаний розділ."""
+        """Read a complete guide or a specific section."""
         return guide_text(name, section)
 
     return server

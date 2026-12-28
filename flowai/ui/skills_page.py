@@ -40,7 +40,7 @@ from .paths import path_menu
 
 
 class SkillsPage(QWidget):
-    """Каталог скілів Codex: читання, категорії, вимкнення, видалення."""
+    """Browse, categorize, disable and remove Codex skills."""
 
     changed = Signal()
 
@@ -60,9 +60,9 @@ class SkillsPage(QWidget):
 
         layout = QVBoxLayout(self)
         hint = QLabel(
-            "Скіли лежать у "
-            f"{root}. Категорії зберігає FlowAI окремо — файли скілів "
-            "не змінюються."
+            "Skills are stored in "
+            f"{root}. FlowAI stores categories separately and leaves skill files "
+            "unchanged."
         )
         hint.setWordWrap(True)
         hint.setObjectName("mutedLabel")
@@ -71,7 +71,7 @@ class SkillsPage(QWidget):
         splitter = QSplitter(Qt.Orientation.Horizontal)
         self.tree = QTreeWidget()
         self.tree.setObjectName("skillsTree")
-        self.tree.setHeaderLabels(["Скіл", "Опис"])
+        self.tree.setHeaderLabels(["Skill", "Description"])
         self.tree.setColumnWidth(0, 220)
         self.tree.setAlternatingRowColors(False)
         self.tree.setUniformRowHeights(True)
@@ -95,15 +95,15 @@ class SkillsPage(QWidget):
         layout.addWidget(splitter, 1)
 
         buttons = QHBoxLayout()
-        self.category_button = AnimatedButton("Категорія…", "secondary")
+        self.category_button = AnimatedButton("Category…", "secondary")
         self.category_button.clicked.connect(self._ask_category)
-        self.enable_button = AnimatedButton("Вимкнути", "secondary")
+        self.enable_button = AnimatedButton("Disable", "secondary")
         self.enable_button.clicked.connect(self._toggle_enabled)
-        self.import_button = AnimatedButton("Додати з папки/zip", "secondary")
+        self.import_button = AnimatedButton("Add folder or ZIP", "secondary")
         self.import_button.clicked.connect(self._import)
-        self.restore_button = AnimatedButton("Повернути копію", "ghost")
+        self.restore_button = AnimatedButton("Restore backup", "ghost")
         self.restore_button.clicked.connect(self._restore)
-        self.delete_button = AnimatedButton("Видалити", "ghost")
+        self.delete_button = AnimatedButton("Delete", "ghost")
         self.delete_button.clicked.connect(self._delete)
         for button in (
             self.category_button,
@@ -119,7 +119,7 @@ class SkillsPage(QWidget):
         self.refresh()
 
     def refresh(self) -> None:
-        """Перечитати каталог і перебудувати дерево, зберігши вибір."""
+        """Reload the catalog and rebuild the tree while preserving selection."""
         selected = self.current_entry()
         wanted = selected.name if selected is not None else ""
         self.entries = list_skills(self.codex, root=self.root)
@@ -134,7 +134,7 @@ class SkillsPage(QWidget):
             heading.setForeground(0, QColor(COLORS["accent"]))
             self.tree.addTopLevelItem(heading)
             for entry in items:
-                label = entry.name if entry.enabled else f"{entry.name} (вимкнено)"
+                label = entry.name if entry.enabled else f"{entry.name} (disabled)"
                 child = QTreeWidgetItem([label, entry.description])
                 child.setData(0, Qt.ItemDataRole.UserRole, entry.name)
                 child.setToolTip(0, entry.error or str(entry.path))
@@ -201,7 +201,7 @@ class SkillsPage(QWidget):
             entry is not None and bool(list_backups(entry.name))
         )
         if entry is not None:
-            self.enable_button.setText("Вимкнути" if entry.enabled else "Увімкнути")
+            self.enable_button.setText("Disable" if entry.enabled else "Enable")
 
     def _ask_category(self) -> None:
         entry = self.current_entry()
@@ -213,8 +213,8 @@ class SkillsPage(QWidget):
         current = entry.category if entry.category != DEFAULT_CATEGORY else ""
         name, accepted = QInputDialog.getItem(
             self,
-            "Категорія скіла",
-            f"У яку секцію віднести «{entry.name}»?",
+            "Skill category",
+            f"Choose a category for “{entry.name}”?",
             known or ["Images", "Code", "Design", "Data"],
             known.index(current) if current in known else 0,
             True,
@@ -231,9 +231,9 @@ class SkillsPage(QWidget):
         ):
             QMessageBox.information(
                 self,
-                "Codex недоступний",
-                "Змінити стан скіла можна лише при активному з'єднанні "
-                "з Codex. Запустіть будь-який Flow і спробуйте знову.",
+                "Codex unavailable",
+                "Changing a skill's state requires an active Codex "
+                "connection. Start any Flow and try again.",
             )
             return
         self.refresh()
@@ -241,23 +241,23 @@ class SkillsPage(QWidget):
 
     def _import(self) -> None:
         path, _filter = QFileDialog.getOpenFileName(
-            self, "Архів скіла", str(Path.home()), "Архіви (*.zip)"
+            self, "Skill archive", str(Path.home()), "Archives (*.zip)"
         )
         if not path:
             path = QFileDialog.getExistingDirectory(
-                self, "Папка скіла", str(Path.home())
+                self, "Skill folder", str(Path.home())
             )
         if not path:
             return
         try:
             entry = import_skill(Path(path), root=self.root)
         except (OSError, ValueError, FileExistsError) as exc:
-            QMessageBox.warning(self, "Не вдалося додати скіл", str(exc))
+            QMessageBox.warning(self, "Could not add skill", str(exc))
             return
         self.refresh()
         self.changed.emit()
         QMessageBox.information(
-            self, "Скіл додано", f"«{entry.name}» тепер у каталозі"
+            self, "Skill added", f"“{entry.name}” is now in the catalog"
         )
 
     def _restore(self) -> None:
@@ -270,8 +270,8 @@ class SkillsPage(QWidget):
         names = [path.name for path in backups]
         name, accepted = QInputDialog.getItem(
             self,
-            "Повернути копію",
-            f"Яку копію «{entry.name}» відновити?",
+            "Restore backup",
+            f"Which backup of “{entry.name}” do you want to restore?",
             names,
             len(names) - 1,
             False,
@@ -288,9 +288,9 @@ class SkillsPage(QWidget):
             return
         answer = QMessageBox.question(
             self,
-            "Видалити скіл?",
-            f"Папка «{entry.path}» піде в Кошик Windows.\n"
-            "Скіл зникне з усіх ваших проєктів і з Codex CLI.",
+            "Delete skill?",
+            f"The folder “{entry.path}” will move to the Windows Recycle Bin.\n"
+            "The skill will disappear from all your projects and the Codex CLI.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         )
@@ -299,7 +299,7 @@ class SkillsPage(QWidget):
         try:
             delete_skill(entry)
         except (OSError, PermissionError) as exc:
-            QMessageBox.warning(self, "Не вдалося видалити", str(exc))
+            QMessageBox.warning(self, "Could not delete", str(exc))
             return
         self.refresh()
         self.changed.emit()

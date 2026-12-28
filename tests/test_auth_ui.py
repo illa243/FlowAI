@@ -40,7 +40,7 @@ def test_login_dialog_has_only_cancel_button() -> None:
     dialog = ChatGPTLoginDialog()
     buttons = dialog.findChildren(QPushButton)
     assert len(buttons) == 1
-    assert buttons[0].text() == "СКАСУВАТИ"
+    assert buttons[0].text() == "CANCEL"
     dialog.deleteLater()
 
 
@@ -59,10 +59,15 @@ def test_account_button_switches_to_avatar_and_nickname() -> None:
     assert window.account_button.text() == "flow.builder · 42%"
     assert not window.account_button.icon().isNull()
     tooltip = window.account_button.toolTip()
-    assert "flow.builder@example.com · залишилось 42%" in tooltip
-    assert "Codex · 7 дн.: залишилось 42%" in tooltip
-    assert "Codex Fast · 5 год.: залишилось 75%" in tooltip
+    assert "flow.builder@example.com · 42% remaining" in tooltip
+    assert "Codex · 7 days: 42% remaining" in tooltip
+    assert "Codex Fast · 5 h: 75% remaining" in tooltip
     window.close()
+
+
+def test_rate_limits_display_a_single_day_in_the_singular() -> None:
+    assert MainWindow._format_limit_duration(1440) == "1 day"
+    assert MainWindow._format_limit_duration(2880) == "2 days"
 
 
 def test_rate_limits_use_all_buckets_and_most_restrictive_window() -> None:

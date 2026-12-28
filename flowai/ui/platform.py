@@ -14,7 +14,7 @@ DWMWA_USE_IMMERSIVE_DARK_MODE_LEGACY = 19
 
 
 def apply_dark_titlebar(widget: QWidget) -> bool:
-    """Зробити системну шапку вікна темною; поза Windows нічого не робити."""
+    """Apply a dark native title bar on Windows only."""
     if sys.platform != "win32":
         return False
     try:
@@ -34,7 +34,7 @@ def apply_dark_titlebar(widget: QWidget) -> bool:
                 ctypes.sizeof(value),
             )
         except (AttributeError, OSError):
-            LOGGER.debug("DwmSetWindowAttribute недоступний", exc_info=True)
+            LOGGER.debug("DwmSetWindowAttribute is unavailable", exc_info=True)
             return False
         if status == 0:
             return True
@@ -42,7 +42,7 @@ def apply_dark_titlebar(widget: QWidget) -> bool:
 
 
 class DarkTitleBarFilter(QObject):
-    """Чіпляє темну шапку кожному вікну верхнього рівня при першому показі."""
+    """Apply the dark title bar when each top-level window first appears."""
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)

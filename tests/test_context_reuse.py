@@ -1,8 +1,8 @@
-"""Що саме FlowAI кладе в тред агента і скільки разів.
+"""What FlowAI sends to the agent thread and how often.
 
-Повторно надіслане вкладення лишається в контексті назавжди: compaction
-закріплює user-повідомлення й не може їх прибрати. Тому ці тести стежать
-не за результатом ходу, а за складом входу.
+Compaction keeps user messages, so each duplicate attachment
+remains in the context. These tests inspect the actual turn input
+to catch duplicated data even when the result is correct.
 """
 
 from __future__ import annotations
@@ -45,14 +45,14 @@ def kinds(items: object) -> list[str]:
 
 
 # --------------------------------------------------------------------------
-# Адаптер: що потрапляє у вхід ходу
+# Adapter turn inputs
 # --------------------------------------------------------------------------
 
 
 def test_a_fresh_thread_receives_the_skill_and_the_picture(tmp_path: Path) -> None:
     image = picture(tmp_path)
     items = adapter()._build_input(
-        "текст",
+        "text",
         [image],
         [{"name": "cutout", "path": str(tmp_path / "SKILL.md")}],
         {},
@@ -66,16 +66,16 @@ def test_a_resumed_thread_does_not_repeat_what_it_already_holds(
     image = picture(tmp_path)
     skills = [{"name": "cutout", "path": str(tmp_path / "SKILL.md")}]
     delivered = input_fingerprints([image], skills)
-    result = adapter()._build_input("текст", [image], skills, delivered)
-    assert isinstance(result, str), "нічого нового — має лишитися лише текст"
-    assert result.startswith("текст")
+    result = adapter()._build_input("text", [image], skills, delivered)
+    assert isinstance(result, str), "nothing new, so only the text should remain"
+    assert result.startswith("text")
 
 
 def test_the_carried_note_names_what_was_not_repeated(tmp_path: Path) -> None:
     image = picture(tmp_path)
     skills = [{"name": "cutout", "path": str(tmp_path / "SKILL.md")}]
     delivered = input_fingerprints([image], skills)
-    result = adapter()._build_input("текст", [image], skills, delivered)
+    result = adapter()._build_input("text", [image], skills, delivered)
     assert "cutout" in result
     assert str(image) in result
 
@@ -84,17 +84,17 @@ def test_a_rewritten_picture_is_sent_again(tmp_path: Path) -> None:
     image = picture(tmp_path)
     delivered = input_fingerprints([image], [])
     image.write_bytes(b"\x89PNG\x00\x00\x00\x00 a different picture")
-    items = adapter()._build_input("текст", [image], [], delivered)
+    items = adapter()._build_input("text", [image], [], delivered)
     assert "LocalImageInput" in kinds(items)
 
 
 def test_a_rewritten_skill_file_is_sent_again(tmp_path: Path) -> None:
     skill_file = tmp_path / "SKILL.md"
-    skill_file.write_text("правила", encoding="utf-8")
+    skill_file.write_text("rules", encoding="utf-8")
     skills = [{"name": "cutout", "path": str(skill_file)}]
     delivered = input_fingerprints([], skills)
-    skill_file.write_text("правила з новим пунктом", encoding="utf-8")
-    items = adapter()._build_input("текст", [], skills, delivered)
+    skill_file.write_text("rules with an extra item", encoding="utf-8")
+    items = adapter()._build_input("text", [], skills, delivered)
     assert "SkillInput" in kinds(items)
 
 
@@ -103,21 +103,21 @@ def test_only_pictures_that_really_enter_the_thread_get_a_fingerprint(
 ) -> None:
     image = picture(tmp_path)
     report = tmp_path / "report.md"
-    report.write_text("звіт", encoding="utf-8")
+    report.write_text("report", encoding="utf-8")
     missing = tmp_path / "no-such.png"
     marks = input_fingerprints([image, report, missing], [])
     assert list(marks) == [f"file:{image}"]
 
 
 # --------------------------------------------------------------------------
-# Рушій: другий хід тієї самої ноди
+# Engine handling of a second turn on the same node
 # --------------------------------------------------------------------------
 
 
 def looping_flow(workspace: Path, image: Path) -> tuple[Workflow, FlowNode]:
-    workflow = Workflow(name="Повтор", workspace=str(workspace))
+    workflow = Workflow(name="Repeat", workspace=str(workspace))
     entry = FlowNode.create("entry")
-    entry.config["text"] = "Зроби крок"
+    entry.config["text"] = "Take a step"
     executor = FlowNode.create("executor")
     executor.config["model"] = "executor-model"
     executor.config["attachments"] = [str(image)]
@@ -148,14 +148,14 @@ def test_the_second_turn_of_a_thread_does_not_resend_the_picture(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     image = picture(tmp_path)
-    (tmp_path / "SKILL.md").write_text("правила", encoding="utf-8")
+    (tmp_path / "SKILL.md").write_text("rules", encoding="utf-8")
     seen: list[int] = []
 
     def responder(payload: object) -> str:
         call = dict(payload)  # type: ignore[arg-type]
         if call.get("model") == "executor-model":
             seen.append(len(call["attachments"]))
-            return "зроблено"
+            return "completed"
         verdict = len(seen) >= 2
         return json.dumps(
             {"verdict": verdict, "score": 50, "reason": "", "must_fix": []},
@@ -165,20 +165,20 @@ def test_the_second_turn_of_a_thread_does_not_resend_the_picture(
     monkeypatch.setattr(codex_adapter, "FAKE_RESPONDER", responder)
     workflow, _ = looping_flow(tmp_path, image)
     WorkflowRunner(workflow, run_directory=tmp_path / "run").run()
-    assert seen[0] == 1, "перший хід має принести картинку"
-    assert seen[1:] == [0] * len(seen[1:]), "далі та сама картинка вже в треді"
+    assert seen[0] == 1, "the first turn must include the image"
+    assert seen[1:] == [0] * len(seen[1:]), "later turns already have the same image in the thread"
 
 
 def test_the_checkpoint_remembers_what_the_thread_holds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     image = picture(tmp_path)
-    (tmp_path / "SKILL.md").write_text("правила", encoding="utf-8")
+    (tmp_path / "SKILL.md").write_text("rules", encoding="utf-8")
 
     def responder(payload: object) -> str:
         call = dict(payload)  # type: ignore[arg-type]
         if call.get("model") == "executor-model":
-            return "зроблено"
+            return "completed"
         return json.dumps(
             {"verdict": True, "score": 90, "reason": "", "must_fix": []},
             ensure_ascii=False,
@@ -195,7 +195,7 @@ def test_the_checkpoint_remembers_what_the_thread_holds(
 
 
 # --------------------------------------------------------------------------
-# Кроки агента: корисне навантаження не має жити в протоколі
+# Agent steps should keep large payloads out of the activity log
 # --------------------------------------------------------------------------
 
 
@@ -206,7 +206,7 @@ def test_a_generated_image_payload_is_not_kept_in_the_step() -> None:
     )
     kept = steps[0]["detail"]["result"]
     assert len(kept) < 5000
-    assert "скорочено" in kept
+    assert "omitted" in kept
     assert len(json.dumps(steps, ensure_ascii=False)) < 20_000
 
 
@@ -231,7 +231,7 @@ def test_paths_survive_the_shortening() -> None:
 
 
 # --------------------------------------------------------------------------
-# Калібрація: промпт має вміщатися в транспорт, а збій має бути видимим
+# Calibration prompts must fit the transport. Failures must be visible.
 # --------------------------------------------------------------------------
 
 TRANSPORT_LIMIT = 1_048_576
@@ -278,12 +278,12 @@ def test_a_failed_calibration_analysis_is_announced(
         workflow, on_event=events.append, run_directory=tmp_path / "run"
     ).run()
     announced = [event for event in events if event["type"] == "calibration_failed"]
-    assert announced, "мовчазний збій аналізу — саме те, що ховало помилку"
+    assert announced, "silent analysis failure hid the error"
     assert "-32602" in announced[0]["message"]
 
 
 # --------------------------------------------------------------------------
-# Той самий файл, прикріплений двічі
+# Same file attached twice
 # --------------------------------------------------------------------------
 
 
@@ -291,27 +291,27 @@ def test_a_pinned_skill_is_not_inlined_into_the_instructions_as_well(
     tmp_path: Path,
 ) -> None:
     skill_file = tmp_path / "SKILL.md"
-    skill_file.write_text("# Правила вирізання\nне чіпай оригінал", encoding="utf-8")
+    skill_file.write_text("# Cutout rules\nleave the original alone", encoding="utf-8")
     node = FlowNode.create("executor")
     node.config["skills"] = [{"name": "cutout", "path": str(skill_file)}]
     node.config["instruction_files"] = [str(skill_file)]
-    node.config["instructions"] = "власна інструкція ноди"
+    node.config["instructions"] = "custom node instruction"
     text = WorkflowRunner._compose_agent_instructions(node, tmp_path)
-    assert "власна інструкція ноди" in text
-    assert "не чіпай оригінал" not in text
+    assert "custom node instruction" in text
+    assert "leave the original alone" not in text
 
 
 def test_an_instruction_file_that_is_not_a_skill_stays(tmp_path: Path) -> None:
     guide = tmp_path / "GUIDE.md"
-    guide.write_text("# Порядок здачі\nспершу перевір", encoding="utf-8")
+    guide.write_text("# Delivery order\ncheck first", encoding="utf-8")
     node = FlowNode.create("executor")
     node.config["instruction_files"] = [str(guide)]
     text = WorkflowRunner._compose_agent_instructions(node, tmp_path)
-    assert "спершу перевір" in text
+    assert "check first" in text
 
 
 # --------------------------------------------------------------------------
-# Мертва настройка
+# Unused setting
 # --------------------------------------------------------------------------
 
 

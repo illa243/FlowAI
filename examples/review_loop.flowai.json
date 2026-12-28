@@ -11,7 +11,7 @@
       "x": -640,
       "y": -30,
       "config": {
-        "text": "Опишіть, що потрібно зробити",
+        "text": "Describe what you want to do",
         "json": {},
         "attachments": []
       }
@@ -25,9 +25,9 @@
       "config": {
         "model": "gpt-5.6-terra",
         "reasoning_effort": "medium",
-        "instructions": "Ти покращуєш вхідний промпт перед тим, як його виконає інший агент. Врахуй, через які блоки пройде задача далі, і зроби промпт однозначним, перевірюваним і достатнім для виконання.",
+        "instructions": "Refine the user's prompt before the next agent executes it. Consider the downstream nodes. Make the prompt clear, testable and self-contained.",
         "instruction_files": [],
-        "prompt": "# Промпт користувача\n{{entry_prompt}}\n\n# Ланцюг блоків, які працюватимуть далі\n{{flow_chain}}\n\nПоверни покращений промпт і перелік того, що ти змінив.",
+        "prompt": "# User prompt\n{{entry_prompt}}\n\n# Downstream nodes\n{{flow_chain}}\n\nReturn the improved prompt and a list of changes.",
         "prompt_source": "template",
         "sandbox": "read-only",
         "workspace": "",
@@ -54,7 +54,7 @@
       "config": {
         "model": "gpt-5.6-terra",
         "reasoning_effort": "medium",
-        "instructions": "Виконай поставлену задачу повністю. Якщо тобі повертають задачу на переробку, виправ саме те, що вказав рев'ювер, і не зламай решту.",
+        "instructions": "Complete the entire task. When work is returned for revision, fix the reviewer's specific findings and preserve the working parts.",
         "instruction_files": [],
         "prompt": "{{prompt}}",
         "prompt_source": "input",
@@ -78,9 +78,9 @@
       "config": {
         "model": "gpt-5.6-terra",
         "reasoning_effort": "medium",
-        "instructions": "Ти перевіряєш, чи виконана робота задовольняє поставленій задачі. Будь конкретним: якщо відхиляєш, must_fix має містити дії, а не загальні побажання.",
+        "instructions": "Check whether the result satisfies the task. For a rejected result, give specific, actionable corrections in must_fix.",
         "instruction_files": [],
-        "prompt": "# Задача, відносно якої перевіряємо\n{{criteria}}\n\n# Результат виконавця\n{{work}}\n\nВинеси вердикт за схемою відповіді.",
+        "prompt": "# Task to check against\n{{criteria}}\n\n# Executor output\n{{work}}\n\nReturn a verdict using the response schema.",
         "prompt_source": "template",
         "sandbox": "read-only",
         "workspace": "",
@@ -123,9 +123,9 @@
       "config": {
         "model": "gpt-5.6-terra",
         "reasoning_effort": "medium",
-        "instructions": "Ти аналізуєш протокол роботи Flow. Для кожного блоку оціни, наскільки оптимально він працював: зайві кроки, повтори, недостатній чи надмірний контекст, причини переробок.",
+        "instructions": "Review the Flow activity log. For each node, identify unnecessary work, repetition, missing or excessive context and the reasons for rework.",
         "instruction_files": [],
-        "prompt": "# Протокол роботи Flow\nПротокол додано файлом: {{protocol_path}}\n\nПроаналізуй роботу кожного блоку і дай конкретні рекомендації.",
+        "prompt": "# Flow activity log\nAttached log: {{protocol_path}}\n\nAnalyze each node and make specific recommendations.",
         "prompt_source": "template",
         "sandbox": "read-only",
         "workspace": "",
@@ -152,7 +152,7 @@
       "target_variable": "entry_prompt",
       "condition": "",
       "transform": "",
-      "label": "промпт"
+      "label": "prompt"
     },
     {
       "id": "ac5f3264bfc744a18380689c4b7fb6d1",
@@ -163,7 +163,7 @@
       "target_variable": "attachments",
       "condition": "",
       "transform": "",
-      "label": "файли"
+      "label": "files"
     },
     {
       "id": "35e3845dae4946cd9ecc7f0d58ae3070",
@@ -174,7 +174,7 @@
       "target_variable": "prompt",
       "condition": "",
       "transform": "",
-      "label": "уточнений промпт"
+      "label": "refined prompt"
     },
     {
       "id": "667725c06acb41adb0c03141b4aca741",
@@ -185,7 +185,7 @@
       "target_variable": "work",
       "condition": "",
       "transform": "",
-      "label": "робота"
+      "label": "work"
     },
     {
       "id": "9bfb3e42b43a422b9aa695f7899318dd",
@@ -196,7 +196,7 @@
       "target_variable": "work",
       "condition": "",
       "transform": "",
-      "label": "робота"
+      "label": "work"
     },
     {
       "id": "7f1b35d35ac5497d83af1c538d7601a1",
@@ -207,7 +207,7 @@
       "target_variable": "review",
       "condition": "",
       "transform": "",
-      "label": "вердикт"
+      "label": "verdict"
     },
     {
       "id": "85e54cbcc2a7473485c08b57bc908226",
@@ -217,8 +217,8 @@
       "source_path": "data.reason",
       "target_variable": "prompt",
       "condition": "",
-      "transform": "Рев'ювер повернув роботу на переробку.\nПричина: {{value}}\nВиправ саме це і поверни оновлений результат.",
-      "label": "переробити"
+      "transform": "The reviewer requested changes.\nReason: {{value}}\nAddress that issue and return the revised result.",
+      "label": "revise"
     }
   ]
 }
